@@ -35,11 +35,13 @@ h1{font-size:2.3em;line-height:1.25;margin:.3em 0 .5em;letter-spacing:-.02em}
 .notice{border-left:3px solid var(--accent);background:var(--card);padding:12px 16px;font-size:14px;color:var(--muted);border-radius:0 8px 8px 0;margin:20px 0}
 details.mtoc{display:none;border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:20px 0;font-size:15px}
 details.mtoc summary{cursor:pointer;font-weight:600}
-aside.toc{position:sticky;top:80px;align-self:start;max-height:calc(100vh - 100px);overflow:auto;font-size:14px;padding-top:56px}
-.toc-title{font-weight:700;margin-bottom:8px}
+aside.toc{position:sticky;top:68px;align-self:start;margin-top:48px;max-height:calc(100vh - 88px);overflow-y:auto;scrollbar-width:none;font-size:13px}
+aside.toc::-webkit-scrollbar{display:none}
+.toc-title{font-weight:700;margin-bottom:6px}
 .toc ul,.mtoc ul{list-style:none;padding:0;margin:0}
-.toc li a,.mtoc li a{display:block;padding:3px 0 3px 10px;color:var(--muted);text-decoration:none;border-left:2px solid var(--line);line-height:1.5}
-.toc li.sub a,.mtoc li.sub a{padding-left:22px;font-size:.93em}
+.toc li,.mtoc li{margin-bottom:0}
+.toc li a,.mtoc li a{display:block;padding:2.5px 0 2.5px 10px;color:var(--muted);text-decoration:none;border-left:2px solid var(--line);line-height:1.4}
+.toc li.sub a,.mtoc li.sub a{padding-left:20px;font-size:.94em}
 .toc li a.active{color:var(--accent);border-left-color:var(--accent);font-weight:600}
 h2{font-size:1.5em;line-height:1.35;margin:2.2em 0 .6em;letter-spacing:-.01em}
 h3{font-size:1.18em;margin:1.8em 0 .5em}
@@ -145,7 +147,9 @@ lb.onclick=function(){lb.classList.remove('on')};
 document.querySelectorAll('.mtoc a').forEach(function(a){a.onclick=function(){a.closest('details').open=false}});
 // 진행률 + 현재 섹션 강조
 var p=document.getElementById('progress'),hs=[].slice.call(document.querySelectorAll('article h2[id],article h3[id]')),links=document.querySelectorAll('aside.toc a');
-function on(){var h=document.documentElement.scrollHeight-innerHeight;p.style.width=(h>0?scrollY/h*100:0)+'%';var cur='';hs.forEach(function(x){if(x.getBoundingClientRect().top<120)cur=x.id});links.forEach(function(a){a.classList.toggle('active',a.getAttribute('href')==='#'+cur)})}
+var tocEl=document.querySelector('aside.toc'),lastCur=null;
+function on(){var h=document.documentElement.scrollHeight-innerHeight;p.style.width=(h>0?scrollY/h*100:0)+'%';var cur='';hs.forEach(function(x){if(x.getBoundingClientRect().top<120)cur=x.id});links.forEach(function(a){a.classList.toggle('active',a.getAttribute('href')==='#'+cur)});
+if(cur!==lastCur){lastCur=cur;var act=tocEl&&tocEl.querySelector('a.active');if(act&&tocEl.scrollHeight>tocEl.clientHeight){if(act.offsetTop<tocEl.scrollTop||act.offsetTop+act.offsetHeight>tocEl.scrollTop+tocEl.clientHeight)tocEl.scrollTop=Math.max(0,act.offsetTop-tocEl.clientHeight/2+act.offsetHeight/2);}}}
 addEventListener('scroll',on,{passive:true});addEventListener('resize',on);on();
 // 각주 인라인 팝오버
 var pop=document.getElementById('fnpop'),openA=null;
