@@ -8,8 +8,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable.min.css">
 <style>
 :root{--bg:#faf9f5;--fg:#191919;--muted:#5f5d57;--line:#e4e1d8;--card:#f0eee6;--accent:#c96442;--accent-soft:#f6e6dd;--code:#efede5;--fs:18px}
-[data-theme=dark]{--bg:#1a1917;--fg:#ecebe6;--muted:#a8a59c;--line:#34322e;--card:#252420;--accent:#e08a68;--accent-soft:#33261f;--code:#2a2925}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#1a1917;--fg:#ecebe6;--muted:#a8a59c;--line:#34322e;--card:#252420;--accent:#e08a68;--accent-soft:#33261f;--code:#2a2925}}
+@media (prefers-color-scheme:dark){:root{--bg:#1a1917;--fg:#ecebe6;--muted:#a8a59c;--line:#34322e;--card:#252420;--accent:#e08a68;--accent-soft:#33261f;--code:#2a2925}}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:70px}
 body{margin:0;background:var(--bg);color:var(--fg);font-family:"Pretendard Variable",Pretendard,-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic","Segoe UI",sans-serif;font-size:var(--fs);line-height:1.8;word-break:keep-all;overflow-wrap:break-word;-webkit-font-smoothing:antialiased}
@@ -19,7 +18,7 @@ a{color:var(--accent);text-underline-offset:3px}
 .bar-in{max-width:1180px;margin:0 auto;padding:10px 20px;display:flex;align-items:center;gap:10px;font-size:14px}
 .brand{font-weight:700}.tag{color:var(--muted)}
 .tools{margin-left:auto;display:flex;gap:4px}
-.tools button{font:inherit;font-size:13px;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:4px 9px;cursor:pointer}
+.tools button{font:inherit;font-size:13px;white-space:nowrap;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:4px 9px;cursor:pointer}
 .layout{max-width:1180px;margin:0 auto;padding:0 20px;display:grid;grid-template-columns:minmax(0,720px) 260px;gap:60px;justify-content:center}
 main{min-width:0}
 header.cover{padding:48px 0 24px}
@@ -33,15 +32,13 @@ h1{font-size:2.3em;line-height:1.25;margin:.3em 0 .5em;letter-spacing:-.02em}
 .stat b{display:block;font-size:1.6em;color:var(--accent);line-height:1.2}
 .stat>span,.stat small{font-size:13px;color:var(--muted);line-height:1.5;display:block;margin-top:4px}
 .notice{border-left:3px solid var(--accent);background:var(--card);padding:12px 16px;font-size:14px;color:var(--muted);border-radius:0 8px 8px 0;margin:20px 0}
-details.mtoc{display:none;border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:20px 0;font-size:15px}
-details.mtoc summary{cursor:pointer;font-weight:600}
 aside.toc{position:sticky;top:68px;align-self:start;margin-top:48px;max-height:calc(100vh - 88px);overflow-y:auto;scrollbar-width:none;font-size:13px}
 aside.toc::-webkit-scrollbar{display:none}
 .toc-title{font-weight:700;margin-bottom:6px}
-.toc ul,.mtoc ul{list-style:none;padding:0;margin:0}
-.toc li,.mtoc li{margin-bottom:0}
-.toc li a,.mtoc li a{display:block;padding:2.5px 0 2.5px 10px;color:var(--muted);text-decoration:none;border-left:2px solid var(--line);line-height:1.4}
-.toc li.sub a,.mtoc li.sub a{padding-left:20px;font-size:.94em}
+.toc ul,#mtoc-drawer ul{list-style:none;padding:0;margin:0}
+.toc li,#mtoc-drawer li{margin-bottom:0}
+.toc li a,#mtoc-drawer li a{display:block;padding:2.5px 0 2.5px 10px;color:var(--muted);text-decoration:none;border-left:2px solid var(--line);line-height:1.4}
+.toc li.sub a,#mtoc-drawer li.sub a{padding-left:20px;font-size:.94em}
 .toc li a.active{color:var(--accent);border-left-color:var(--accent);font-weight:600}
 h2{font-size:1.5em;line-height:1.35;margin:2.2em 0 .6em;letter-spacing:-.01em}
 h3{font-size:1.18em;margin:1.8em 0 .5em}
@@ -83,16 +80,17 @@ sup.fn a{font-weight:650;padding:0 2px;text-decoration:none}
 footer.src{border-top:1px solid var(--line);margin-top:3em;padding:24px 0 60px;font-size:14px;color:var(--muted)}
 #lb{position:fixed;inset:0;background:rgba(0,0,0,.88);display:none;align-items:center;justify-content:center;z-index:50;cursor:zoom-out;padding:20px}
 #lb.on{display:flex}#lb img{max-width:100%;max-height:100%;background:#fff;border-radius:6px}
-@media (max-width:1040px){.layout{grid-template-columns:minmax(0,720px)}aside.toc{display:none}details.mtoc{display:block}}
-@media (max-width:600px){h1{font-size:1.75em}.bar-in{padding:8px 14px}.layout{padding:0 16px}.tag{display:none}.cta{flex-direction:column;align-items:flex-start}}
+#toc-btn{display:none}#mtoc-bg,#mtoc-drawer{display:none}
+@media (max-width:1040px){.layout{grid-template-columns:minmax(0,720px)}aside.toc{display:none}#toc-btn{display:inline-block}#toc-btn[aria-expanded="true"]{border-color:var(--accent);color:var(--accent)}#mtoc-bg{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:24;display:none}#mtoc-bg.on{display:block}#mtoc-drawer{position:fixed;top:52px;left:12px;right:12px;max-width:520px;margin:0 auto;max-height:calc(100vh - 72px);overflow-y:auto;scrollbar-width:none;background:var(--bg);border:1px solid var(--line);border-radius:10px;box-shadow:0 14px 36px -10px rgba(0,0,0,.28);padding:12px 14px 14px;z-index:25;display:none;font-size:14px}#mtoc-drawer::-webkit-scrollbar{display:none}#mtoc-drawer.on{display:block}.mtoc-head{display:flex;align-items:center;justify-content:space-between;font-weight:700;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--line)}#mtoc-close{background:none;border:0;color:var(--muted);font-size:16px;cursor:pointer;padding:2px 6px}#mtoc-drawer li a.active{color:var(--accent);border-left-color:var(--accent);font-weight:600}}
+@media (max-width:600px){h1{font-size:1.75em}.bar-in{padding:8px 14px;gap:8px}.tools{gap:3px}.tools button{padding:4px 7px}.layout{padding:0 16px}.tag{display:none}.cta{flex-direction:column;align-items:flex-start}}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
-@media print{.bar,#progress,aside.toc,details.mtoc,#lb,#fnpop{display:none!important}body{background:#fff;color:#000}.layout{display:block}figure{break-inside:avoid}article a[href^="http"]::after{content:" (" attr(href) ")";font-size:.8em;color:#555}}
+@media print{.bar,#progress,aside.toc,#toc-btn,#mtoc-bg,#mtoc-drawer,#lb,#fnpop{display:none!important}body{background:#fff;color:#000}.layout{display:block}figure{break-inside:avoid}article a[href^="http"]::after{content:" (" attr(href) ")";font-size:.8em;color:#555}}
 </style>
 </head>
 <body>
 <div id="progress"></div>
 <div class="bar"><div class="bar-in"><span class="brand">{{BRAND}}</span><span class="tag">· {{TAG}}</span>
-<div class="tools"><button data-fs="-1" title="글자 작게">가-</button><button data-fs="0" title="기본 크기">가</button><button data-fs="1" title="글자 크게">가+</button><button id="theme" title="다크 모드">◐</button><button onclick="print()" title="인쇄">⎙</button></div></div></div>
+<div class="tools"><button data-fs="-1" title="글자 작게">가-</button><button data-fs="0" title="기본 크기">가</button><button data-fs="1" title="글자 크게">가+</button><button id="toc-btn" type="button" title="목차" aria-expanded="false" aria-controls="mtoc-drawer">목차</button><button onclick="print()" title="인쇄">⎙</button></div></div></div>
 <div class="layout">
 <main>
 <header class="cover">
@@ -105,8 +103,6 @@ footer.src{border-top:1px solid var(--line);margin-top:3em;padding:24px 0 60px;f
 <div class="notice">{{NOTICE}}</div>
 <noscript><div class="notice">그림 영상은 JavaScript가 켜져 있어야 재생됩니다. 이미지 그림은 그대로 보입니다.</div></noscript>
 </header>
-
-<details class="mtoc"><summary>목차</summary><ul>{{TOC}}</ul></details>
 
 <article>
 {{BODY}}
@@ -125,6 +121,11 @@ footer.src{border-top:1px solid var(--line);margin-top:3em;padding:24px 0 60px;f
 </main>
 <aside class="toc"><div class="toc-title">목차</div><ul>{{TOC}}</ul></aside>
 </div>
+<div id="mtoc-bg"></div>
+<nav id="mtoc-drawer" aria-label="목차" aria-hidden="true">
+  <div class="mtoc-head"><span>목차</span><button type="button" id="mtoc-close" aria-label="목차 닫기">✕</button></div>
+  <ul>{{TOC}}</ul>
+</nav>
 <div id="lb"></div>
 <div id="fnpop" role="tooltip"></div>
 <script id="media-data" type="application/json">{{PAYLOAD}}</script>
@@ -133,9 +134,6 @@ footer.src{border-top:1px solid var(--line);margin-top:3em;padding:24px 0 60px;f
 var r=document.documentElement,k='ko-art-';
 function get(n){try{return localStorage.getItem(k+n)}catch(e){return null}}
 function put(n,v){try{localStorage.setItem(k+n,v)}catch(e){}}
-// 테마
-var t=get('theme');if(t)r.dataset.theme=t;
-document.getElementById('theme').onclick=function(){var dark=r.dataset.theme?r.dataset.theme==='dark':matchMedia('(prefers-color-scheme:dark)').matches;r.dataset.theme=dark?'light':'dark';put('theme',r.dataset.theme)};
 // 글자 크기 3단계
 var fs=+(get('fs')||0);function sf(){r.style.setProperty('--fs',[16,18,20][fs+1]+'px')}sf();
 document.querySelectorAll('[data-fs]').forEach(function(b){b.onclick=function(){var d=+b.dataset.fs;fs=d===0?0:Math.max(-1,Math.min(1,fs+d));put('fs',fs);sf()}});
@@ -143,10 +141,18 @@ document.querySelectorAll('[data-fs]').forEach(function(b){b.onclick=function(){
 var lb=document.getElementById('lb'),li=document.createElement('img');lb.appendChild(li);
 document.querySelectorAll('main figure img').forEach(function(i){i.onclick=function(){li.src=i.src;li.alt=i.alt;lb.classList.add('on')}});
 lb.onclick=function(){lb.classList.remove('on')};
-// 모바일 목차: 항목을 누르면 닫기
-document.querySelectorAll('.mtoc a').forEach(function(a){a.onclick=function(){a.closest('details').open=false}});
+// 모바일 목차 드로어: 열기/닫기, 항목 선택 시 닫기, 백드롭·✕·Escape로 닫기
+var tb=document.getElementById('toc-btn'),dw=document.getElementById('mtoc-drawer'),dbg=document.getElementById('mtoc-bg');
+function isDrawerOpen(){return dw.classList.contains('on')}
+function openDrawer(){dw.classList.add('on');dbg.classList.add('on');dw.setAttribute('aria-hidden','false');tb.setAttribute('aria-expanded','true');var a=dw.querySelector('a.active');if(a)dw.scrollTop=Math.max(0,a.offsetTop-dw.clientHeight/2+a.offsetHeight/2)}
+function closeDrawer(){dw.classList.remove('on');dbg.classList.remove('on');dw.setAttribute('aria-hidden','true');tb.setAttribute('aria-expanded','false')}
+tb.onclick=function(){isDrawerOpen()?closeDrawer():openDrawer()};
+document.getElementById('mtoc-close').onclick=closeDrawer;
+dbg.onclick=closeDrawer;
+dw.querySelectorAll('a').forEach(function(a){a.onclick=closeDrawer});
+addEventListener('resize',function(){if(innerWidth>1040&&isDrawerOpen())closeDrawer()});
 // 진행률 + 현재 섹션 강조
-var p=document.getElementById('progress'),hs=[].slice.call(document.querySelectorAll('article h2[id],article h3[id]')),links=document.querySelectorAll('aside.toc a');
+var p=document.getElementById('progress'),hs=[].slice.call(document.querySelectorAll('article h2[id],article h3[id]')),links=document.querySelectorAll('aside.toc a, #mtoc-drawer a');
 var tocEl=document.querySelector('aside.toc'),lastCur=null;
 function on(){var h=document.documentElement.scrollHeight-innerHeight;p.style.width=(h>0?scrollY/h*100:0)+'%';var cur='';hs.forEach(function(x){if(x.getBoundingClientRect().top<120)cur=x.id});links.forEach(function(a){a.classList.toggle('active',a.getAttribute('href')==='#'+cur)});
 if(cur!==lastCur){lastCur=cur;var act=tocEl&&tocEl.querySelector('a.active');if(act&&tocEl.scrollHeight>tocEl.clientHeight){if(act.offsetTop<tocEl.scrollTop||act.offsetTop+act.offsetHeight>tocEl.scrollTop+tocEl.clientHeight)tocEl.scrollTop=Math.max(0,act.offsetTop-tocEl.clientHeight/2+act.offsetHeight/2);}}}
@@ -170,7 +176,7 @@ document.querySelectorAll('sup.fn a[href^="#fn-"]').forEach(function(a){
   });
 });
 document.addEventListener('click',function(e){if(openA&&!pop.contains(e.target)&&e.target!==openA)closePop()});
-document.addEventListener('keydown',function(e){if(e.key==='Escape'){lb.classList.remove('on');closePop()}});
+document.addEventListener('keydown',function(e){if(e.key==='Escape'){lb.classList.remove('on');closePop();closeDrawer()}});
 // 내장 영상을 Blob URL로 재생 (data URI는 시킹이 어긋나는 브라우저가 있다)
 var data={};try{data=JSON.parse(document.getElementById('media-data').textContent||'{}')}catch(e){}
 function toBlob(b64){var bin=atob(b64),n=bin.length,u=new Uint8Array(n);for(var i=0;i<n;i++)u[i]=bin.charCodeAt(i);return new Blob([u],{type:'video/mp4'})}
