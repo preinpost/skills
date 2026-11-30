@@ -1,0 +1,507 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import zlib from "node:zlib";
+import { H264Decoder } from "h264decoder";
+
+const START_CODE = Buffer.from([0x00, 0x00, 0x00, 0x01]);
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const NAL_IDR = 5;
+const NAL_SPS = 7;
+const NAL_PPS = 8;
+const NAL_STAP_A = 24;
+const NAL_FU_A = 28;
+
+export interface DecodedFrame {
+  width: number;
+  height: number;
+  codedWidth: number;
+  codedHeight: number;
+  yuv420: Uint8Array;
+}
+
+/**
+ * Stateful RTP H.264 depacketizer supporting Single NAL (1-23), STAP-A (24), and FU-A (28).
+ * Tracks the latest SPS/PPS and emits complete Annex-B keyframe buffers (SPS + PPS + IDR).
+ */
+export class H264Depacketizer {
+  private sps: Buffer | null = null;
+  private pps: Buffer | null = null;
+  private fuParts: Buffer[] = [];
+  private fuActive = false;
+  private currentAuNals: Buffer[] = [];
+  private currentAuHasIdr = false;
+
+  pushPacket(payload: Buffer, marker: boolean): Buffer | null {
+    if (payload.length === 0) return null;
+    const header = payload[0];
+    const nalType = header & 0x1f;
+
+    if (nalType >= 1 && nalType <= 23) {
+      this.resetFu();
+      this.pushNal(payload);
+    } else if (nalType === NAL_STAP_A) {
+      this.resetFu();
+      let off = 1;
+      while (off + 2 <= payload.length) {
+        const size = payload.readUInt16BE(off);
+        off += 2;
+        if (off + size > payload.length) break;
+        this.pushNal(payload.subarray(off, off + size));
+        off += size;
+      }
+    } else if (nalType === NAL_FU_A && payload.length >= 2) {
+      const fuHeader = payload[1];
+      const start = (fuHeader & 0x80) !== 0;
+      const end = (fuHeader & 0x40) !== 0;
+      const origType = fuHeader & 0x1f;
+      const reconstructedHeader = (header & 0xe0) | origType;
+
+      if (start) {
+        this.fuActive = true;
+        this.fuParts = [Buffer.from([reconstructedHeader]), payload.subarray(2)];
+      } else if (this.fuActive) {
+        this.fuParts.push(payload.subarray(2));
+      }
+
+      if (end && this.fuActive) {
+        const nal = Buffer.concat(this.fuParts);
+        this.resetFu();
+        this.pushNal(nal);
+      }
+    }
+
+    if (!marker) return null;
+
+    const hasIdr = this.currentAuHasIdr;
+    const nals = this.currentAuNals;
+    this.currentAuNals = [];
+    this.currentAuHasIdr = false;
+
+    if (!hasIdr || !this.sps || !this.pps) {
+      return null;
+    }
+
+    const out: Buffer[] = [START_CODE, this.sps, START_CODE, this.pps];
+    for (const n of nals) {
+      const t = n[0] & 0x1f;
+      if (t === NAL_SPS || t === NAL_PPS) continue;
+      out.push(START_CODE, n);
+    }
+    return Buffer.concat(out);
+  }
+
+  private resetFu(): void {
+    this.fuActive = false;
+    this.fuParts = [];
+  }
+
+  private pushNal(nal: Buffer): void {
+    if (nal.length === 0) return;
+    const copy = Buffer.from(nal);
+    const t = copy[0] & 0x1f;
+    if (t === NAL_SPS) {
+      this.sps = copy;
+    } else if (t === NAL_PPS) {
+      this.pps = copy;
+    } else if (t === NAL_IDR) {
+      this.currentAuHasIdr = true;
+    }
+    this.currentAuNals.push(copy);
+  }
+}
+
+/** Split an Annex-B stream into individual NAL units (each retaining its 4-byte start code). */
+function splitAnnexBNalus(annexB: Buffer): Uint8Array[] {
+  const starts: number[] = [];
+  for (let i = 0; i + 3 < annexB.length; i++) {
+    if (annexB[i] === 0 && annexB[i + 1] === 0 && annexB[i + 2] === 0 && annexB[i + 3] === 1) {
+      starts.push(i);
+      i += 3;
+    }
+  }
+  const nalus: Uint8Array[] = [];
+  for (let i = 0; i < starts.length; i++) {
+    const end = i + 1 < starts.length ? starts[i + 1] : annexB.length;
+    nalus.push(annexB.subarray(starts[i], end));
+  }
+  return nalus;
+}
+
+/** Decode an Annex-B H.264 keyframe using the bundled TinyH264 WASM decoder (zero external binaries). */
+export function decodeAnnexBWasm(annexB: Buffer, displayWidth?: number, displayHeight?: number): DecodedFrame | null {
+  const nalus = splitAnnexBNalus(annexB);
+  if (nalus.length === 0) return null;
+
+  const decoder = new H264Decoder();
+  let gotPic = false;
+  for (const nalu of nalus) {
+    const ret = decoder.decode(nalu);
+    if (ret === H264Decoder.PIC_RDY) {
+      gotPic = true;
+    }
+  }
+  if (!gotPic || !decoder.pic || decoder.width <= 0 || decoder.height <= 0) {
+    return null;
+  }
+
+  const codedWidth = decoder.width;
+  const codedHeight = decoder.height;
+  // Macroblock-aligned height (e.g. 1088 for 1080p) -> crop to reported display dimensions when valid.
+  const width = displayWidth && displayWidth > 0 && displayWidth <= codedWidth ? displayWidth : codedWidth;
+  const height = displayHeight && displayHeight > 0 && displayHeight <= codedHeight ? displayHeight : codedHeight;
+
+  return {
+    width,
+    height,
+    codedWidth,
+    codedHeight,
+    // Copy out of WASM heap so subsequent decodes or GC cannot mutate it.
+    yuv420: new Uint8Array(decoder.pic),
+  };
+}
+
+function clampByte(v: number): number {
+  return v < 0 ? 0 : v > 255 ? 255 : v | 0;
+}
+
+/** Convert YUV420 planar (BT.709 limited range) to packed RGB24 cropped to display width x height. */
+export function yuv420ToRgb(frame: DecodedFrame): Uint8Array {
+  const { width, height, codedWidth, codedHeight, yuv420 } = frame;
+  const rgb = new Uint8Array(width * height * 3);
+  const ySize = codedWidth * codedHeight;
+  const uvWidth = codedWidth >> 1;
+  const uOffset = ySize;
+  const vOffset = ySize + uvWidth * (codedHeight >> 1);
+
+  for (let y = 0; y < height; y++) {
+    const yRow = y * codedWidth;
+    const uvRow = (y >> 1) * uvWidth;
+    let outIdx = y * width * 3;
+    for (let x = 0; x < width; x++) {
+      const Y = yuv420[yRow + x] - 16;
+      const U = yuv420[uOffset + uvRow + (x >> 1)] - 128;
+      const V = yuv420[vOffset + uvRow + (x >> 1)] - 128;
+
+      const c = 1.164383 * Y;
+      rgb[outIdx++] = clampByte(Math.round(c + 1.792741 * V));
+      rgb[outIdx++] = clampByte(Math.round(c - 0.213249 * U - 0.532909 * V));
+      rgb[outIdx++] = clampByte(Math.round(c + 2.112402 * U));
+    }
+  }
+  return rgb;
+}
+
+// --- Pure-TypeScript PNG encoder/decoder (Node built-in zlib only) ---
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(buf: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Uint8Array): Buffer {
+  const typeBuf = Buffer.from(type, "ascii");
+  const out = Buffer.alloc(12 + data.length);
+  out.writeUInt32BE(data.length, 0);
+  typeBuf.copy(out, 4);
+  Buffer.from(data.buffer, data.byteOffset, data.byteLength).copy(out, 8);
+  const crc = crc32(out.subarray(4, 8 + data.length));
+  out.writeUInt32BE(crc, 8 + data.length);
+  return out;
+}
+
+/** Encode packed 8-bit RGB (bpp=3) or RGBA (bpp=4) pixels into a valid PNG buffer using Sub filter. */
+export function encodePng(width: number, height: number, pixels: Uint8Array, bpp: 3 | 4 = 3): Buffer {
+  const stride = width * bpp;
+  const raw = Buffer.alloc((stride + 1) * height);
+
+  for (let y = 0; y < height; y++) {
+    const srcOff = y * stride;
+    const dstOff = y * (stride + 1);
+    raw[dstOff] = 1; // Filter type 1 (Sub): compresses crisp terminal/UI frames very tightly
+    for (let i = 0; i < stride; i++) {
+      const left = i >= bpp ? pixels[srcOff + i - bpp] : 0;
+      raw[dstOff + 1 + i] = (pixels[srcOff + i] - left) & 0xff;
+    }
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = bpp === 4 ? 6 : 2; // 6=RGBA, 2=RGB
+  ihdr[10] = 0; // compression
+  ihdr[11] = 0; // filter
+  ihdr[12] = 0; // interlace
+
+  const compressed = zlib.deflateSync(raw, { level: 6 });
+  return Buffer.concat([
+    PNG_SIGNATURE,
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", compressed),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function paethPredictor(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+export interface DecodedPng {
+  width: number;
+  height: number;
+  bpp: 3 | 4;
+  pixels: Uint8Array;
+}
+
+/** Decode an 8-bit non-interlaced RGB or RGBA PNG buffer using Node built-in zlib. */
+export function decodePng(buf: Buffer): DecodedPng {
+  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    throw new Error("Invalid PNG signature");
+  }
+
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  const idatChunks: Buffer[] = [];
+
+  let off = 8;
+  while (off + 12 <= buf.length) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.subarray(off + 4, off + 8).toString("ascii");
+    const dataStart = off + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > buf.length) break;
+
+    if (type === "IHDR") {
+      width = buf.readUInt32BE(dataStart);
+      height = buf.readUInt32BE(dataStart + 4);
+      bitDepth = buf[dataStart + 8];
+      colorType = buf[dataStart + 9];
+      interlace = buf[dataStart + 12];
+    } else if (type === "IDAT") {
+      idatChunks.push(buf.subarray(dataStart, dataEnd));
+    } else if (type === "IEND") {
+      break;
+    }
+    off = dataEnd + 4;
+  }
+
+  if (bitDepth !== 8 || (colorType !== 2 && colorType !== 6) || interlace !== 0) {
+    throw new Error(`Unsupported PNG format (bitDepth=${bitDepth}, colorType=${colorType}, interlace=${interlace})`);
+  }
+
+  const bpp: 3 | 4 = colorType === 6 ? 4 : 3;
+  const stride = width * bpp;
+  const inflated = zlib.inflateSync(Buffer.concat(idatChunks));
+  if (inflated.length < height * (stride + 1)) {
+    throw new Error("Truncated PNG IDAT stream");
+  }
+
+  const pixels = new Uint8Array(width * height * bpp);
+  for (let y = 0; y < height; y++) {
+    const filter = inflated[y * (stride + 1)];
+    const srcRow = y * (stride + 1) + 1;
+    const dstRow = y * stride;
+    const prevRow = (y - 1) * stride;
+
+    for (let i = 0; i < stride; i++) {
+      const rawByte = inflated[srcRow + i];
+      const a = i >= bpp ? pixels[dstRow + i - bpp] : 0;
+      const b = y > 0 ? pixels[prevRow + i] : 0;
+      const c = y > 0 && i >= bpp ? pixels[prevRow + i - bpp] : 0;
+
+      let recon: number;
+      if (filter === 0) recon = rawByte;
+      else if (filter === 1) recon = (rawByte + a) & 0xff;
+      else if (filter === 2) recon = (rawByte + b) & 0xff;
+      else if (filter === 3) recon = (rawByte + ((a + b) >> 1)) & 0xff;
+      else if (filter === 4) recon = (rawByte + paethPredictor(a, b, c)) & 0xff;
+      else throw new Error(`Unknown PNG scanline filter ${filter}`);
+
+      pixels[dstRow + i] = recon;
+    }
+  }
+
+  return { width, height, bpp, pixels };
+}
+
+// --- Optional ffmpeg fallback (only if a non-Baseline H.264 stream fails WASM decode) ---
+
+function runFfmpeg(args: string[], stdinData?: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn("ffmpeg", args, { stdio: ["pipe", "pipe", "pipe"] });
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+
+    proc.stdout.on("data", (d: Buffer) => stdoutChunks.push(d));
+    proc.stderr.on("data", (d: Buffer) => stderrChunks.push(d));
+    proc.on("error", (err: NodeJS.ErrnoException) => reject(err));
+    proc.on("close", (code) => {
+      if (code === 0) resolve(Buffer.concat(stdoutChunks));
+      else reject(new Error(`ffmpeg exited ${code}: ${Buffer.concat(stderrChunks).toString("utf8").trim()}`));
+    });
+
+    if (stdinData) proc.stdin.end(stdinData);
+    else proc.stdin.end();
+  });
+}
+
+export async function decodeAnnexBToPng(
+  annexB: Buffer,
+  outPath: string,
+  displayWidth?: number,
+  displayHeight?: number,
+): Promise<{ width: number; height: number }> {
+  const frame = decodeAnnexBWasm(annexB, displayWidth, displayHeight);
+  if (frame) {
+    const rgb = yuv420ToRgb(frame);
+    const png = encodePng(frame.width, frame.height, rgb, 3);
+    fs.writeFileSync(outPath, png);
+    return { width: frame.width, height: frame.height };
+  }
+
+  // Fallback to system ffmpeg if stream uses an H.264 profile unsupported by TinyH264 WASM.
+  try {
+    await runFfmpeg(["-loglevel", "error", "-y", "-f", "h264", "-i", "pipe:0", "-frames:v", "1", outPath], annexB);
+    return { width: displayWidth ?? 0, height: displayHeight ?? 0 };
+  } catch (err) {
+    throw new Error(
+      `Failed to decode H.264 frame with bundled WASM decoder and ffmpeg fallback (${err instanceof Error ? err.message : String(err)})`,
+    );
+  }
+}
+
+/** Downscale an Annex-B H.264 keyframe to 64x36 raw 8-bit grayscale directly from the Y plane. */
+export async function decodeAnnexBToThumb(annexB: Buffer, displayWidth?: number, displayHeight?: number): Promise<Buffer> {
+  const frame = decodeAnnexBWasm(annexB, displayWidth, displayHeight);
+  if (frame) {
+    const tw = 64;
+    const th = 36;
+    const out = Buffer.alloc(tw * th);
+    for (let ty = 0; ty < th; ty++) {
+      const sy = Math.floor((ty * frame.height) / th);
+      const rowOff = sy * frame.codedWidth;
+      for (let tx = 0; tx < tw; tx++) {
+        const sx = Math.floor((tx * frame.width) / tw);
+        out[ty * tw + tx] = frame.yuv420[rowOff + sx];
+      }
+    }
+    return out;
+  }
+
+  return runFfmpeg(
+    [
+      "-loglevel",
+      "error",
+      "-f",
+      "h264",
+      "-i",
+      "pipe:0",
+      "-frames:v",
+      "1",
+      "-vf",
+      "scale=64:36,format=gray",
+      "-f",
+      "rawvideo",
+      "pipe:1",
+    ],
+    annexB,
+  );
+}
+
+/** Returns fraction (0..1) of thumbnail pixels whose luma differs by more than 12. */
+export function thumbDiffFraction(a: Buffer, b: Buffer): number {
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return 0;
+  let changed = 0;
+  for (let i = 0; i < len; i++) {
+    if (Math.abs(a[i] - b[i]) > 12) changed++;
+  }
+  return changed / len;
+}
+
+export interface CropRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export function resolveCropRect(area: string, imgWidth: number, imgHeight: number): CropRect {
+  const hw = Math.floor(imgWidth / 2);
+  const hh = Math.floor(imgHeight / 2);
+  switch (area) {
+    case "top-left":
+      return { x: 0, y: 0, w: hw, h: hh };
+    case "top-right":
+      return { x: hw, y: 0, w: imgWidth - hw, h: hh };
+    case "bottom-left":
+      return { x: 0, y: hh, w: hw, h: imgHeight - hh };
+    case "bottom-right":
+      return { x: hw, y: hh, w: imgWidth - hw, h: imgHeight - hh };
+    case "top":
+      return { x: 0, y: 0, w: imgWidth, h: hh };
+    case "bottom":
+      return { x: 0, y: hh, w: imgWidth, h: imgHeight - hh };
+    case "left":
+      return { x: 0, y: 0, w: hw, h: imgHeight };
+    case "right":
+      return { x: hw, y: 0, w: imgWidth - hw, h: imgHeight };
+    case "center":
+      return { x: Math.floor(imgWidth / 4), y: Math.floor(imgHeight / 4), w: hw, h: hh };
+    default: {
+      const m = /^(\d+)x(\d+)\+(\d+)\+(\d+)$/.exec(area);
+      if (!m) {
+        throw new Error(`Invalid crop area "${area}" (use preset like top-left or WxH+X+Y)`);
+      }
+      const w = Number(m[1]);
+      const h = Number(m[2]);
+      const x = Number(m[3]);
+      const y = Number(m[4]);
+      if (w <= 0 || h <= 0 || x + w > imgWidth || y + h > imgHeight) {
+        throw new Error(`Crop rect ${area} is outside image bounds ${imgWidth}x${imgHeight}`);
+      }
+      return { x, y, w, h };
+    }
+  }
+}
+
+/** Pure-TypeScript PNG crop (zero ffmpeg required). */
+export async function cropPng(inPath: string, outPath: string, area: string): Promise<void> {
+  const src = decodePng(fs.readFileSync(inPath));
+  const rect = resolveCropRect(area, src.width, src.height);
+  const dstPixels = new Uint8Array(rect.w * rect.h * src.bpp);
+  const srcStride = src.width * src.bpp;
+  const dstStride = rect.w * src.bpp;
+
+  for (let row = 0; row < rect.h; row++) {
+    const sOff = (rect.y + row) * srcStride + rect.x * src.bpp;
+    const dOff = row * dstStride;
+    dstPixels.set(src.pixels.subarray(sOff, sOff + dstStride), dOff);
+  }
+
+  fs.writeFileSync(outPath, encodePng(rect.w, rect.h, dstPixels, src.bpp));
+}
