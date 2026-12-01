@@ -199,10 +199,14 @@ export function renderViewerHtml(opts: ViewerTemplateOptions): string {
   let controlMode = BOOT.controlMode || "agent";
   let connected = false;
   let videoReady = false;
+  let videoHasSignal = true;
   let useFallback = typeof VideoDecoder === "undefined";
   let fallbackTimer = null;
   let framesThisSec = 0;
   let lastFpsAt = performance.now();
+  let lastDecodedAt = 0;
+  let lastRecoverAt = 0;
+  let lastConfig = null;
   let lastConfigKey = "";
 
   // Track currently pressed keys for HID keyboardReport
@@ -290,6 +294,20 @@ export function renderViewerHtml(opts: ViewerTemplateOptions): string {
     lastConfigKey = "";
   }
 
+  function recoverDecoder(forceRecreate = false) {
+    if (useFallback) return;
+    const now = performance.now();
+    if (!forceRecreate && now - lastRecoverAt < 250) return;
+    lastRecoverAt = now;
+    waitingForKeyframe = true;
+    if (lastConfig && (forceRecreate || !decoder || decoder.state !== "configured")) {
+      lastConfigKey = "";
+      void configureDecoder(lastConfig, true);
+    } else {
+      wsSend({ type: "pli" });
+    }
+  }
+
   function startPngFallback() {
     if (fallbackTimer) return;
     useFallback = true;
@@ -317,10 +335,11 @@ export function renderViewerHtml(opts: ViewerTemplateOptions): string {
     fallbackTimer = setInterval(tick, 600);
   }
 
-  async function configureDecoder(cfg) {
+  async function configureDecoder(cfg, force = false) {
     if (useFallback) return;
+    lastConfig = cfg;
     const key = cfg.codec + ":" + cfg.avcc;
-    if (decoder && decoder.state === "configured" && lastConfigKey === key) return;
+    if (!force && decoder && decoder.state === "configured" && lastConfigKey === key) return;
     lastConfigKey = key;
 
     const description = base64ToBytes(cfg.avcc);
@@ -357,19 +376,14 @@ export function renderViewerHtml(opts: ViewerTemplateOptions): string {
         ctx.drawImage(frame, 0, 0, w, h);
         frame.close();
         videoReady = true;
+        lastDecodedAt = performance.now();
         setOverlay("");
         framesThisSec++;
-        const now = performance.now();
-        if (now - lastFpsAt >= 1000) {
-          const fps = Math.round((framesThisSec * 1000) / (now - lastFpsAt));
-          fpsPill.textContent = fps + " fps";
-          framesThisSec = 0;
-          lastFpsAt = now;
-        }
       },
       error() {
-        waitingForKeyframe = true;
-        wsSend({ type: "pli" });
+        // WebCodecs permanently transitions VideoDecoder to "closed" on decode errors;
+        // immediately recreate and reconfigure from lastConfig and request a fresh IDR keyframe.
+        recoverDecoder(true);
       },
     });
     decoder.configure(config);
@@ -377,7 +391,11 @@ export function renderViewerHtml(opts: ViewerTemplateOptions): string {
   }
 
   function handleVideoFrame(buf) {
-    if (useFallback || !decoder || decoder.state !== "configured") return;
+    if (useFallback) return;
+    if (!decoder || decoder.state !== "configured") {
+      if (lastConfig) recoverDecoder(true);
+      return;
+    }
     const view = new DataView(buf);
     if (buf.byteLength <= 5) return;
     const flags = view.getUint8(0);
@@ -403,13 +421,32 @@ export function renderViewerHtml(opts: ViewerTemplateOptions): string {
         }),
       );
     } catch {
-      waitingForKeyframe = true;
-      wsSend({ type: "pli" });
+      recoverDecoder(true);
     }
   }
 
+  // Periodic FPS refresh & stall watchdog so frozen decoders self-heal automatically
+  setInterval(() => {
+    if (useFallback) return;
+    const now = performance.now();
+    const dt = Math.max(1, now - lastFpsAt);
+    const fps = Math.round((framesThisSec * 1000) / dt);
+    fpsPill.textContent = fps + " fps";
+    framesThisSec = 0;
+    lastFpsAt = now;
+
+    if (connected && videoHasSignal && !document.hidden) {
+      if (decoder && decoder.state !== "configured" && lastConfig) {
+        recoverDecoder(true);
+      } else if (lastDecodedAt > 0 && now - lastDecodedAt > 2500) {
+        recoverDecoder(false);
+      }
+    }
+  }, 1000);
+
   function handleStatus(msg) {
     connected = Boolean(msg.connected);
+    videoHasSignal = !(msg.video && msg.video.ready === false);
     dot.className = "dot " + (connected ? "live" : "err");
     if (msg.video && msg.video.width && msg.video.height) {
       resPill.textContent = msg.video.width + "x" + msg.video.height;
@@ -473,8 +510,7 @@ export function renderViewerHtml(opts: ViewerTemplateOptions): string {
     wsSend({ type: "setControlMode", mode: next });
   });
   pliBtn.addEventListener("click", () => {
-    waitingForKeyframe = true;
-    wsSend({ type: "pli" });
+    recoverDecoder(true);
   });
   fsBtn.addEventListener("click", () => {
     if (!document.fullscreenElement) {
@@ -567,8 +603,7 @@ export function renderViewerHtml(opts: ViewerTemplateOptions): string {
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
-      waitingForKeyframe = true;
-      wsSend({ type: "pli" });
+      recoverDecoder(false);
     }
   });
 

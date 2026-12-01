@@ -155,8 +155,15 @@ export class JetKvmSession {
   private disconnectNotified = false;
   private latestFrame: Buffer | null = null;
   private latestFrameAt = 0;
+  private lastLossPliAt = 0;
   private keepaliveTimer: NodeJS.Timeout | null = null;
-  private depacketizer = new H264Depacketizer();
+  private depacketizer = new H264Depacketizer(() => {
+    const now = Date.now();
+    if (now - this.lastLossPliAt >= 250) {
+      this.lastLossPliAt = now;
+      this.requestKeyframe();
+    }
+  });
   private releaseLock: (() => void) | null = null;
   private closed = false;
   private verbose = false;
@@ -376,7 +383,7 @@ export class JetKvmSession {
           if (!this.videoSsrc && rtp.header.ssrc) {
             this.videoSsrc = rtp.header.ssrc;
           }
-          const au = this.depacketizer.pushPacketUnit(rtp.payload, rtp.header.marker);
+          const au = this.depacketizer.pushPacketUnit(rtp.payload, rtp.header.marker, rtp.header.sequenceNumber);
           if (au) {
             for (const listener of this.videoListeners) {
               try {

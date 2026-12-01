@@ -97,10 +97,39 @@ export class H264Depacketizer {
   private fuActive = false;
   private currentAuNals: Buffer[] = [];
   private currentAuHasIdr = false;
+  private lastSeq: number | null = null;
+  private auCorrupt = false;
+  private waitForIdr = false;
+  private onPacketLoss?: () => void;
+
+  constructor(onPacketLoss?: () => void) {
+    this.onPacketLoss = onPacketLoss;
+  }
 
   /** Push one RTP payload and return a complete Access Unit on marker=true once SPS+PPS are known. */
-  pushPacketUnit(payload: Buffer, marker: boolean): H264AccessUnit | null {
+  pushPacketUnit(payload: Buffer, marker: boolean, seqNum?: number): H264AccessUnit | null {
     if (payload.length === 0) return null;
+
+    if (seqNum !== undefined) {
+      if (this.lastSeq !== null) {
+        const delta = (seqNum - this.lastSeq) & 0xffff;
+        if (delta === 0 || delta > 32768) {
+          // Duplicate or late out-of-order RTP packet.
+          return null;
+        }
+        if (delta > 1) {
+          // RTP packet loss detected: drop this access unit and wait for a clean IDR keyframe.
+          this.resetFu();
+          this.currentAuNals = [];
+          this.currentAuHasIdr = false;
+          this.auCorrupt = true;
+          this.waitForIdr = true;
+          this.onPacketLoss?.();
+        }
+      }
+      this.lastSeq = seqNum;
+    }
+
     const header = payload[0];
     const nalType = header & 0x1f;
 
@@ -140,13 +169,26 @@ export class H264Depacketizer {
 
     if (!marker) return null;
 
+    const corrupt = this.auCorrupt;
     const hasIdr = this.currentAuHasIdr;
     const rawNals = this.currentAuNals;
     this.currentAuNals = [];
     this.currentAuHasIdr = false;
+    this.auCorrupt = false;
+
+    if (corrupt) {
+      return null;
+    }
 
     if (!this.sps || !this.pps) {
       return null;
+    }
+
+    if (this.waitForIdr) {
+      if (!hasIdr) {
+        return null;
+      }
+      this.waitForIdr = false;
     }
 
     const sliceNals: Buffer[] = [];

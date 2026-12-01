@@ -141,6 +141,35 @@ describe("H264Depacketizer", () => {
     assert.deepEqual(sample.subarray(4), pSlice);
   });
 
+  it("drops corrupted frames on RTP sequence loss and recovers on next IDR", () => {
+    let losses = 0;
+    const dep = new H264Depacketizer(() => {
+      losses++;
+    });
+    const sps = Buffer.from([0x67, 0x42, 0x00, 0x1f]);
+    const pps = Buffer.from([0x68, 0xce, 0x3c, 0x80]);
+    const idr = Buffer.from([0x65, 0xaa, 0xbb]);
+    const pSlice = Buffer.from([0x41, 0x11, 0x22]);
+
+    assert.equal(dep.pushPacketUnit(sps, false, 100), null);
+    assert.equal(dep.pushPacketUnit(pps, false, 101), null);
+    const first = dep.pushPacketUnit(idr, true, 102);
+    assert.ok(first?.isKeyframe);
+
+    // Jump seq 102 -> 105 (packets 103 & 104 lost!)
+    assert.equal(dep.pushPacketUnit(pSlice, true, 105), null);
+    assert.equal(losses, 1);
+
+    // Subsequent P-frame before IDR is also dropped so decoder isn't fed broken references
+    assert.equal(dep.pushPacketUnit(pSlice, true, 106), null);
+
+    // Next clean IDR recovers the stream
+    const recovered = dep.pushPacketUnit(idr, true, 107);
+    assert.ok(recovered?.isKeyframe);
+    const nextP = dep.pushPacketUnit(pSlice, true, 108);
+    assert.ok(nextP && !nextP.isKeyframe);
+  });
+
   it("encodes, decodes, and crops PNGs without ffmpeg", async () => {
     assert.deepEqual(resolveCropRect("top-left", 1920, 1080), { x: 0, y: 0, w: 960, h: 540 });
     assert.deepEqual(resolveCropRect("800x400+10+20", 1920, 1080), { x: 10, y: 20, w: 800, h: 400 });
