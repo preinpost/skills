@@ -7,6 +7,8 @@ Run commands via `node <skill-dir>/scripts/jetkvm.mjs [--host URL] [--timeout 30
 | Command | Purpose |
 |---|---|
 | `status` | Fast HTTP GET `/device/status` (`isSetup`, `sku`). Does **not** interrupt an open WebRTC/browser session. |
+| `serve [--port N] [--bind 127.0.0.1] [--idle-timeout 30m] [--no-token] [--control]` | Start local multiplexing proxy + live H.264 WebCodecs browser viewer (alias: `proxy`). Holds one upstream WebRTC session and fans out to multiple viewers + CLI commands. |
+| `serve status \| stop \| control agent\|user` | Inspect health/viewers, stop the running proxy, or switch control arbitration mode. |
 | `info` | JSON dump of device ID, firmware version/SKU, video state (`width`, `height`, `fps`, `ready`), USB state/devices, keyboard layout & LEDs, virtual media state. |
 | `snap [out.png]` | Capture native-resolution PNG (default `<tmpdir>/jetkvm-latest.png`). Prints `<path> <W>x<H>`. |
 | `crop <in.png> <out.png> <area>` | Pure-JS PNG crop (zero external tools). Presets: `top-left`, `top-right`, `bottom-left`, `bottom-right`, `top`, `bottom`, `left`, `right`, `center`, or `WxH+X+Y`. |
@@ -36,8 +38,9 @@ Run commands via `node <skill-dir>/scripts/jetkvm.mjs [--host URL] [--timeout 30
 ## Global Flags
 
 - `--host URL` / `-H URL` (overrides `JKVM_HOST`)
-- `--timeout 30s` (overall command timeout; accepts `ms`, `s`, `m`)
-- `-v` / `--verbose` (logs WebSocket signaling, ICE candidates, and state transitions to stderr)
+- `--timeout 30s` (overall command timeout; accepts `ms`, `s`, `m`, `h`)
+- `--direct` (bypass any running local `serve` proxy and open a direct WebRTC session; env: `JKVM_DIRECT=1`)
+- `-v` / `--verbose` (logs WebSocket signaling, ICE candidates, proxy routing, and state transitions to stderr)
 
 ## Exit Codes
 

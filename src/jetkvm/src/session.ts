@@ -16,11 +16,12 @@ import {
   MAX_MACRO_STEPS,
   MacroStep,
   encodeHandshake,
+  encodeKeyboardReport,
   encodeMacroReport,
   encodePointerReport,
 } from "./hid.js";
 import { acquireDeviceLock } from "./lock.js";
-import { H264Depacketizer } from "./video.js";
+import { H264AccessUnit, H264Depacketizer } from "./video.js";
 
 export interface SessionOptions {
   baseUrl: string;
@@ -28,6 +29,7 @@ export interface SessionOptions {
   video?: boolean;
   timeoutMs?: number;
   verbose?: boolean;
+  persistent?: boolean;
 }
 
 export interface VideoState {
@@ -147,8 +149,13 @@ export class JetKvmSession {
   private hidHandshakeWaiter: (() => void) | null = null;
   private hidHandshakeDone = false;
   private macroDoneWaiter: (() => void) | null = null;
-  private frameWaiter: ((frame: Buffer) => void) | null = null;
+  private frameWaiters = new Set<(frame: Buffer) => void>();
+  private videoListeners = new Set<(au: H264AccessUnit) => void>();
+  private disconnectListeners = new Set<(reason: string) => void>();
+  private disconnectNotified = false;
   private latestFrame: Buffer | null = null;
+  private latestFrameAt = 0;
+  private keepaliveTimer: NodeJS.Timeout | null = null;
   private depacketizer = new H264Depacketizer();
   private releaseLock: (() => void) | null = null;
   private closed = false;
@@ -170,7 +177,7 @@ export class JetKvmSession {
     const baseUrl = normalizeBaseUrl(opts.baseUrl);
     const timeoutMs = opts.timeoutMs ?? 30_000;
     const deadline = Date.now() + timeoutMs;
-    const releaseLock = await acquireDeviceLock(baseUrl, timeoutMs);
+    const releaseLock = await acquireDeviceLock(baseUrl, timeoutMs, { persistent: Boolean(opts.persistent) });
 
     let lastErr: unknown;
     try {
@@ -322,9 +329,11 @@ export class JetKvmSession {
     });
 
     ws.once("close", (code, reason) => {
-      const err = new Error(`signaling websocket closed (${code} ${reason.toString("utf8")})`);
+      const msg = `signaling websocket closed (${code} ${reason.toString("utf8")})`;
+      const err = new Error(msg);
       rejectMetadata(err);
       rejectAnswer(err);
+      this.notifyDisconnect(msg);
     });
 
     await this.withTimeout(metadataPromise, remaining(), "waiting for device-metadata");
@@ -346,9 +355,15 @@ export class JetKvmSession {
 
     pc.iceConnectionStateChange.subscribe((state) => {
       this.log(`ICE state: ${state}`);
+      if (state === "failed" || state === "closed") {
+        this.notifyDisconnect(`ICE state: ${state}`);
+      }
     });
     pc.connectionStateChange.subscribe((state) => {
       this.log(`peer state: ${state}`);
+      if (state === "failed" || state === "closed") {
+        this.notifyDisconnect(`peer state: ${state}`);
+      }
     });
 
     if (wantVideo) {
@@ -361,13 +376,25 @@ export class JetKvmSession {
           if (!this.videoSsrc && rtp.header.ssrc) {
             this.videoSsrc = rtp.header.ssrc;
           }
-          const frame = this.depacketizer.pushPacket(rtp.payload, rtp.header.marker);
-          if (frame) {
-            this.latestFrame = frame;
-            if (this.frameWaiter) {
-              const cb = this.frameWaiter;
-              this.frameWaiter = null;
-              cb(frame);
+          const au = this.depacketizer.pushPacketUnit(rtp.payload, rtp.header.marker);
+          if (au) {
+            for (const listener of this.videoListeners) {
+              try {
+                listener(au);
+              } catch {
+                // Isolate listener errors from video pipeline.
+              }
+            }
+            if (au.isKeyframe) {
+              this.latestFrame = au.annexB;
+              this.latestFrameAt = Date.now();
+              if (this.frameWaiters.size > 0) {
+                const waiters = [...this.frameWaiters];
+                this.frameWaiters.clear();
+                for (const cb of waiters) {
+                  cb(au.annexB);
+                }
+              }
             }
           }
         });
@@ -455,6 +482,17 @@ export class JetKvmSession {
 
     await this.withTimeout(Promise.all([rpcOpen, hidOpen]), remaining(), "waiting for rpc/hidrpc data channels");
     await this.performHidHandshake(remaining());
+    // Keep signaling WebSocket alive during persistent sessions.
+    this.keepaliveTimer = setInterval(() => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        try {
+          this.ws.send("ping");
+        } catch {
+          // ignore
+        }
+      }
+    }, 15_000);
+    this.keepaliveTimer.unref?.();
     this.log("connected and hidrpc handshake complete");
   }
 
@@ -580,32 +618,77 @@ export class JetKvmSession {
     this.hidDc.send(encodePointerReport(xAbs, yAbs, buttons));
   }
 
+  sendKeyboardReport(modifier: number, keys: number[]): void {
+    if (!this.hidDc || this.hidDc.readyState !== "open") {
+      throw new Error("hidrpc channel is not open");
+    }
+    this.hidDc.send(encodeKeyboardReport(modifier, keys));
+  }
+
+  onVideoFrame(listener: (au: H264AccessUnit) => void): () => void {
+    this.videoListeners.add(listener);
+    return () => {
+      this.videoListeners.delete(listener);
+    };
+  }
+
+  onDisconnect(listener: (reason: string) => void): () => void {
+    this.disconnectListeners.add(listener);
+    return () => {
+      this.disconnectListeners.delete(listener);
+    };
+  }
+
+  isConnected(): boolean {
+    return (
+      !this.closed &&
+      !this.disconnectNotified &&
+      this.rpcDc?.readyState === "open" &&
+      this.hidDc?.readyState === "open"
+    );
+  }
+
+  requestKeyframe(): void {
+    if (!this.videoTransceiver || this.closed) return;
+    const ssrc = this.videoSsrc || this.videoTrack?.ssrc || 1;
+    void this.videoTransceiver.receiver.sendRtcpPLI(ssrc).catch(() => {});
+  }
+
+  private notifyDisconnect(reason: string): void {
+    if (this.closed || this.disconnectNotified) return;
+    this.disconnectNotified = true;
+    for (const listener of this.disconnectListeners) {
+      try {
+        listener(reason);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   async captureKeyframe(timeoutMs = 12_000, fresh = false): Promise<Buffer> {
     if (!this.videoTransceiver) {
       throw new Error("session was not opened with video enabled");
     }
-    if (!fresh && this.latestFrame) {
-      const f = this.latestFrame;
-      this.latestFrame = null;
-      return f;
+    if (!fresh && this.latestFrame && Date.now() - this.latestFrameAt < 400) {
+      return this.latestFrame;
     }
 
-    const requestPli = () => {
-      const ssrc = this.videoSsrc || this.videoTrack?.ssrc || 1;
-      void this.videoTransceiver?.receiver.sendRtcpPLI(ssrc).catch(() => {});
-    };
-
+    let waiterRef: ((frame: Buffer) => void) | null = null;
     const framePromise = new Promise<Buffer>((resolve) => {
-      this.frameWaiter = resolve;
+      waiterRef = resolve;
+      this.frameWaiters.add(resolve);
     });
 
-    requestPli();
-    const pliTimer = setInterval(requestPli, 300);
+    this.requestKeyframe();
+    const pliTimer = setInterval(() => this.requestKeyframe(), 300);
     try {
       return await this.withTimeout(framePromise, timeoutMs, "waiting for H.264 keyframe (check HDMI signal)");
     } finally {
       clearInterval(pliTimer);
-      this.frameWaiter = null;
+      if (waiterRef) {
+        this.frameWaiters.delete(waiterRef);
+      }
     }
   }
 
@@ -628,6 +711,14 @@ export class JetKvmSession {
   private async closeInternal(releaseLock: boolean): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+
+    if (this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
+    this.frameWaiters.clear();
+    this.videoListeners.clear();
+    this.disconnectListeners.clear();
 
     for (const [, p] of this.pendingRpcs) {
       clearTimeout(p.timer);

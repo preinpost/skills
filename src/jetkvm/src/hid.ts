@@ -297,6 +297,16 @@ export function encodeHandshake(): Buffer {
   return Buffer.from([HIDRPC_HANDSHAKE, 0x01]);
 }
 
+export function encodeKeyboardReport(modifier: number, keys: number[]): Buffer {
+  const buf = Buffer.alloc(8);
+  buf[0] = HIDRPC_KEYBOARD_REPORT;
+  buf[1] = modifier & 0xff;
+  for (let i = 0; i < 6; i++) {
+    buf[2 + i] = (keys[i] ?? 0) & 0xff;
+  }
+  return buf;
+}
+
 export function encodeMacroReport(steps: MacroStep[], isPaste: boolean): Buffer {
   if (steps.length > MAX_MACRO_STEPS) {
     throw new Error(`Macro chunk exceeds ${MAX_MACRO_STEPS} steps`);

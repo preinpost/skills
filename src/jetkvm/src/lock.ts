@@ -9,6 +9,11 @@ const POLL_MS = 150;
 interface LockInfo {
   pid: number;
   createdAt: number;
+  persistent?: boolean;
+}
+
+export function hostHash(hostKey: string): string {
+  return createHash("sha256").update(hostKey).digest("hex").slice(0, 16);
 }
 
 function isPidAlive(pid: number): boolean {
@@ -29,7 +34,7 @@ function tryClearStaleLock(lockPath: string): void {
     const info = JSON.parse(raw) as Partial<LockInfo>;
     const age = typeof info.createdAt === "number" ? Date.now() - info.createdAt : Infinity;
     const alive = typeof info.pid === "number" ? isPidAlive(info.pid) : false;
-    if (!alive || age > STALE_LOCK_MS) {
+    if (!alive || (!info.persistent && age > STALE_LOCK_MS)) {
       fs.unlinkSync(lockPath);
     }
   } catch {
@@ -44,8 +49,12 @@ function tryClearStaleLock(lockPath: string): void {
   }
 }
 
-export async function acquireDeviceLock(hostKey: string, timeoutMs: number): Promise<() => void> {
-  const hash = createHash("sha256").update(hostKey).digest("hex").slice(0, 16);
+export async function acquireDeviceLock(
+  hostKey: string,
+  timeoutMs: number,
+  opts?: { persistent?: boolean },
+): Promise<() => void> {
+  const hash = hostHash(hostKey);
   const lockPath = path.join(os.tmpdir(), `jetkvm-${hash}.lock`);
   const deadline = Date.now() + timeoutMs;
 
@@ -53,7 +62,11 @@ export async function acquireDeviceLock(hostKey: string, timeoutMs: number): Pro
     try {
       const fd = fs.openSync(lockPath, "wx", 0o600);
       try {
-        const payload: LockInfo = { pid: process.pid, createdAt: Date.now() };
+        const payload: LockInfo = {
+          pid: process.pid,
+          createdAt: Date.now(),
+          ...(opts?.persistent ? { persistent: true } : {}),
+        };
         fs.writeFileSync(fd, JSON.stringify(payload) + "\n", "utf8");
       } finally {
         fs.closeSync(fd);

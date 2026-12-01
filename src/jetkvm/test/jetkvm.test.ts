@@ -8,7 +8,9 @@ import {
   MOD_LALT,
   MOD_LCTRL,
   MOD_LSHIFT,
+  MacroStep,
   combosToMacroSteps,
+  encodeKeyboardReport,
   encodeMacroReport,
   encodePointerReport,
   expandEscapes,
@@ -16,15 +18,26 @@ import {
   textToMacroSteps,
 } from "../src/hid.js";
 import { acquireDeviceLock } from "../src/lock.js";
+import {
+  JetKvmProxyServer,
+  ProxyClient,
+  ProxyUpstreamSession,
+  discoverRunningProxy,
+  proxyRegistryPath,
+} from "../src/proxy.js";
 import { loginLocal } from "../src/session.js";
 import {
+  H264AccessUnit,
   H264Depacketizer,
+  buildAvcc,
   cropPng,
   decodePng,
   encodePng,
+  nalsToAvccSample,
   resolveCropRect,
   thumbDiffFraction,
 } from "../src/video.js";
+import WebSocket from "ws";
 
 describe("HID encoding", () => {
   it("expands only \\n, \\t, \\\\ with expandEscapes", () => {
@@ -68,6 +81,12 @@ describe("HID encoding", () => {
     assert.equal(pkt.readInt32BE(5), 32767);
     assert.equal(pkt[9], 1);
   });
+
+  it("encodes 8-byte keyboard report binary", () => {
+    const pkt = encodeKeyboardReport(MOD_LCTRL, [0x06, 0x04]);
+    assert.equal(pkt.length, 8);
+    assert.deepEqual([...pkt], [0x02, MOD_LCTRL, 0x06, 0x04, 0, 0, 0, 0]);
+  });
 });
 
 describe("H264Depacketizer", () => {
@@ -102,6 +121,24 @@ describe("H264Depacketizer", () => {
       Buffer.from([0x65, 0xaa, 0xbb, 0xcc, 0xdd]),
     ]);
     assert.deepEqual(annexB, expected);
+
+    // Subsequent non-IDR P-frame emitted via pushPacketUnit (and ignored by pushPacket)
+    const pSlice = Buffer.from([0x41, 0x9a, 0x01, 0x02]);
+    const au = dep.pushPacketUnit(pSlice, true);
+    assert.ok(au !== null);
+    assert.equal(au.isKeyframe, false);
+    assert.equal(au.nals.length, 1);
+    assert.deepEqual(au.nals[0], pSlice);
+
+    const avcc = buildAvcc(sps, pps);
+    assert.equal(avcc.codec, "avc1.42001f");
+    assert.equal(avcc.description[0], 1);
+    assert.equal(avcc.description[4], 0xff);
+    assert.equal(avcc.description[5], 0xe1);
+
+    const sample = nalsToAvccSample(au.nals);
+    assert.equal(sample.readUInt32BE(0), pSlice.length);
+    assert.deepEqual(sample.subarray(4), pSlice);
   });
 
   it("encodes, decodes, and crops PNGs without ffmpeg", async () => {
@@ -181,6 +218,182 @@ describe("Cross-platform lock & loginLocal", () => {
       assert.equal(cookie, "authToken=xyz123");
     } finally {
       srv.close();
+    }
+  });
+});
+
+describe("Multiplexing proxy server & fan-out", () => {
+  function createMockSession() {
+    const videoListeners = new Set<(au: H264AccessUnit) => void>();
+    const disconnectListeners = new Set<(reason: string) => void>();
+    const keyboardReports: Array<{ modifier: number; keys: number[] }> = [];
+    const pointerReports: Array<{ xAbs: number; yAbs: number; buttons: number }> = [];
+    const macros: Array<{ steps: MacroStep[]; isPaste: boolean }> = [];
+    let pliCount = 0;
+    let connected = true;
+
+    const session: ProxyUpstreamSession = {
+      async rpc<T = unknown>(method: string): Promise<T> {
+        if (method === "getVideoState") {
+          return { ready: true, width: 1920, height: 1080, fps: 30 } as T;
+        }
+        if (method === "getKeyboardLayout") {
+          return "en-US" as T;
+        }
+        return { method } as T;
+      },
+      async sendMacro(steps, isPaste) {
+        macros.push({ steps, isPaste });
+      },
+      sendPointer(xAbs, yAbs, buttons) {
+        pointerReports.push({ xAbs, yAbs, buttons });
+      },
+      sendKeyboardReport(modifier, keys) {
+        keyboardReports.push({ modifier, keys });
+      },
+      async captureKeyframe() {
+        return Buffer.alloc(0);
+      },
+      requestKeyframe() {
+        pliCount++;
+      },
+      onVideoFrame(listener) {
+        videoListeners.add(listener);
+        return () => videoListeners.delete(listener);
+      },
+      onDisconnect(listener) {
+        disconnectListeners.add(listener);
+        return () => disconnectListeners.delete(listener);
+      },
+      isConnected() {
+        return connected;
+      },
+      async close() {
+        connected = false;
+      },
+    };
+
+    const emitVideo = (au: H264AccessUnit) => {
+      for (const l of videoListeners) l(au);
+    };
+
+    return { session, emitVideo, keyboardReports, pointerReports, macros, getPliCount: () => pliCount };
+  }
+
+  it("multiplexes H.264 video to multiple viewers and arbitrates agent vs human control", async () => {
+    const mock = createMockSession();
+    const fakeHost = `http://mock-jetkvm-${process.pid}-${Date.now()}.local`;
+    const server = new JetKvmProxyServer({
+      baseUrl: fakeHost,
+      port: 0,
+      bind: "127.0.0.1",
+      idleTimeoutMs: 0,
+      sessionFactory: async () => mock.session,
+    });
+
+    const entry = await server.start();
+    try {
+      // Registry discovery works and does not leak secrets
+      const regRaw = fs.readFileSync(proxyRegistryPath(fakeHost), "utf8");
+      assert.ok(!regRaw.includes("password"));
+      const discovered = await discoverRunningProxy(fakeHost);
+      assert.ok(discovered !== null);
+      assert.equal(discovered.entry.port, entry.port);
+
+      // Auth is enforced without token
+      const unauthRes = await fetch(`http://127.0.0.1:${entry.port}/api/health`);
+      assert.equal(unauthRes.status, 401);
+
+      // HTML viewer loads with token
+      const htmlRes = await fetch(entry.url);
+      assert.equal(htmlRes.status, 200);
+      const html = await htmlRes.text();
+      assert.ok(html.includes("VideoDecoder"));
+
+      // Connect two simultaneous WebSocket viewers
+      const connectViewer = () =>
+        new Promise<{ ws: WebSocket; msgs: Array<string | Buffer> }>((resolve, reject) => {
+          const ws = new WebSocket(`ws://127.0.0.1:${entry.port}/ws?token=${entry.token}`);
+          const msgs: Array<string | Buffer> = [];
+          ws.on("message", (data, isBinary) => {
+            msgs.push(isBinary ? Buffer.from(data as Buffer) : data.toString("utf8"));
+          });
+          ws.once("open", () => resolve({ ws, msgs }));
+          ws.once("error", reject);
+        });
+
+      const v1 = await connectViewer();
+      const v2 = await connectViewer();
+      await new Promise((r) => setTimeout(r, 50));
+
+      const client = new ProxyClient(entry);
+      const health = await client.health();
+      assert.equal(health.viewers, 2);
+      assert.equal(health.controlMode, "agent");
+
+      // Emit keyframe + delta frame and verify both viewers receive config + binary frames
+      const sps = Buffer.from([0x67, 0x42, 0x00, 0x1f]);
+      const pps = Buffer.from([0x68, 0xce, 0x3c, 0x80]);
+      const idr = Buffer.from([0x65, 0x11, 0x22, 0x33]);
+      const pSlice = Buffer.from([0x41, 0x44, 0x55]);
+      mock.emitVideo({
+        sps,
+        pps,
+        nals: [idr],
+        isKeyframe: true,
+        annexB: Buffer.concat([Buffer.from([0, 0, 0, 1]), sps, Buffer.from([0, 0, 0, 1]), pps, Buffer.from([0, 0, 0, 1]), idr]),
+      });
+      mock.emitVideo({
+        sps,
+        pps,
+        nals: [pSlice],
+        isKeyframe: false,
+        annexB: Buffer.concat([Buffer.from([0, 0, 0, 1]), pSlice]),
+      });
+      await new Promise((r) => setTimeout(r, 50));
+
+      for (const v of [v1, v2]) {
+        const jsonMsgs = v.msgs.filter((m): m is string => typeof m === "string").map((s) => JSON.parse(s));
+        const cfg = jsonMsgs.find((m) => m.type === "config");
+        assert.ok(cfg, "viewer should receive avcC config");
+        assert.equal(cfg.codec, "avc1.42001f");
+        const binMsgs = v.msgs.filter((m): m is Buffer => Buffer.isBuffer(m));
+        assert.equal(binMsgs.length, 2);
+        assert.equal(binMsgs[0][0], 1); // keyframe flag
+        assert.equal(binMsgs[1][0], 0); // delta flag
+      }
+
+      // Agent mode: CLI macro succeeds, viewer keyState is ignored
+      await client.sendMacro([{ modifier: 0, keys: [0x04], delayMs: 20 }], true);
+      assert.equal(mock.macros.length, 1);
+      v1.ws.send(JSON.stringify({ type: "keyState", modifier: 0, keys: [0x05] }));
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(mock.keyboardReports.length, 0);
+
+      // Human takes control: viewer input works, CLI macro gets 409 conflict
+      v1.ws.send(JSON.stringify({ type: "setControlMode", mode: "user" }));
+      await new Promise((r) => setTimeout(r, 30));
+      v1.ws.send(JSON.stringify({ type: "keyState", modifier: MOD_LCTRL, keys: [0x06] }));
+      v1.ws.send(JSON.stringify({ type: "pointer", xAbs: 1000, yAbs: 2000, buttons: 1 }));
+      await new Promise((r) => setTimeout(r, 30));
+      assert.deepEqual(mock.keyboardReports[0], { modifier: MOD_LCTRL, keys: [0x06] });
+      assert.deepEqual(mock.pointerReports[0], { xAbs: 1000, yAbs: 2000, buttons: 1 });
+      await assert.rejects(() => client.sendMacro([{ modifier: 0, keys: [0x04], delayMs: 20 }], true), /Human currently has control/);
+
+      // Closing all viewers releases stuck keys and returns control to agent
+      v1.ws.close();
+      v2.ws.close();
+      await new Promise((r) => setTimeout(r, 60));
+      const healthAfter = await client.health();
+      assert.equal(healthAfter.controlMode, "agent");
+      assert.deepEqual(mock.keyboardReports[mock.keyboardReports.length - 1], { modifier: 0, keys: [] });
+
+      // Graceful shutdown via HTTP API cleans up registry
+      await client.shutdown();
+      await server.waitUntilStopped();
+      assert.equal(fs.existsSync(proxyRegistryPath(fakeHost)), false);
+    } finally {
+      await server.stop();
     }
   });
 });

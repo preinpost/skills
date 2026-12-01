@@ -8,7 +8,8 @@ compatibility: Node.js 20+ (macOS, Linux, Windows). No ffmpeg or npm install req
 
 Operate a target machine attached to a **JetKVM** or **JetKVM Mini** over direct network / Tailscale using the bundled standalone single-file CLI (`scripts/jetkvm.mjs` in this skill's directory).
 
-- **Portable & zero-install**: `scripts/jetkvm.mjs` bundles WebRTC, WebSocket, TinyH264 WASM decoding, and PNG encode/crop — runs directly on **macOS, Linux, and Windows** with **only Node.js 20+** (no `npm install`, no `node_modules`, no `ffmpeg` required).
+- **Portable & zero-install**: `scripts/jetkvm.mjs` bundles WebRTC, WebSocket, TinyH264 WASM decoding, PNG encode/crop, and a built-in **multiplexing live viewer proxy** — runs directly on **macOS, Linux, and Windows** with **only Node.js 20+** (no `npm install`, no `node_modules`, no `ffmpeg` required).
+- **Multiplexed live viewing**: Run `serve` (alias `proxy`) to hold a single WebRTC session to JetKVM while streaming zero-transcode H.264 to one or more browser viewers (or T3 Code's Preview panel) **and** routing all CLI commands (`snap`, `type`, `key`, `mouse`, `wait`, `rpc`) seamlessly with sub-second latency.
 - **Zero target setup**: Nothing is installed on the controlled machine; works in BIOS/UEFI, installers, and air-gapped OSes.
 - **Zero stored credentials**: Passwords and auth cookies are never written to disk.
 
@@ -65,11 +66,22 @@ Every shell command runs in a fresh environment — pass `--host` (or `JKVM_HOST
 
 ## Essential Operational Rules
 
-### One Active WebRTC Session at a Time
-JetKVM accepts **one WebRTC session at a time**. Every command except `status` and `crop` opens a brief WebRTC session (temporarily disconnecting an open JetKVM browser tab), executes, and closes cleanly.
+### One Active WebRTC Session at a Time & Multiplexing (`serve`)
+JetKVM accepts **one WebRTC session at a time**.
+- **Direct mode (default)**: Every command except `status` and `crop` opens a brief WebRTC session (temporarily disconnecting an open JetKVM browser tab), executes, and closes cleanly.
+- **Multiplexing mode (`serve` / `proxy`)**: When the user wants to **watch the screen live** alongside agent actions (or for fast multi-step sessions), start the built-in local multiplexing proxy as a background daemon (`IsDaemon: true`):
+  ```bash
+  JKVM_PASSWORD_FILE="$SECRET_FILE" \
+  node "$SKILL_DIR/scripts/jetkvm.mjs" --host "$HOST" serve
+  ```
+  - Prints a single JSON line containing `url` (`http://127.0.0.1:<port>/?token=...`) and `port`.
+  - All subsequent `jetkvm.mjs` commands for the same `--host` **automatically discover and route through the running proxy** (no WebRTC reconnects, no kicking viewers, ~100–300ms latency). Pass `--direct` to bypass.
+  - The built-in web viewer opens in **View Only** mode by default (showing live agent activity) and has a **Take Control** toggle for interactive human keyboard/mouse input (which pauses conflicting CLI input until returned to the agent).
+  - Manage with `serve status`, `serve control agent|user`, and `serve stop` (also auto-exits after `--idle-timeout`, default `30m`, once no viewers are attached).
+  - In T3 Code, you can open the proxy's `port` + path (`/?token=...`) in the Preview panel so the user watches live beside the chat.
 - Use `status` for non-intrusive liveness checks.
 - Batch related text into a single `type` call rather than one call per word.
-- Avoid parallel calls against the same device (a cross-platform temp lockfile serializes them automatically).
+- Avoid parallel direct calls against the same device (a cross-platform temp lockfile serializes them automatically).
 
 ### Air-Gapped Linux CLI Discipline
 Vision-based terminal control fails when output scrolls off screen. Keep output deterministic and bounded:

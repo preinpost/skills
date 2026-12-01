@@ -19,9 +19,76 @@ export interface DecodedFrame {
   yuv420: Uint8Array;
 }
 
+export interface H264AccessUnit {
+  /** Non-SPS/PPS NAL units belonging to this access unit (IDR, P-slice, SEI, etc.). */
+  nals: Buffer[];
+  sps: Buffer;
+  pps: Buffer;
+  isKeyframe: boolean;
+  /** Annex-B byte stream (prefixed with SPS + PPS when isKeyframe is true). */
+  annexB: Buffer;
+}
+
+export interface AvccConfig {
+  codec: string;
+  description: Buffer;
+}
+
+/**
+ * Build an ISO/IEC 14496-15 AVCDecoderConfigurationRecord (avcC) and WebCodecs codec string
+ * from raw H.264 SPS and PPS NAL units (without Annex-B start codes).
+ */
+export function buildAvcc(sps: Buffer, pps: Buffer): AvccConfig {
+  if (sps.length < 4) {
+    throw new Error(`Invalid H.264 SPS (length ${sps.length})`);
+  }
+  const profile = sps[1];
+  const compat = sps[2];
+  const level = sps[3];
+  const hex = (n: number) => n.toString(16).padStart(2, "0");
+  const codec = `avc1.${hex(profile)}${hex(compat)}${hex(level)}`;
+
+  const description = Buffer.alloc(11 + sps.length + pps.length);
+  let off = 0;
+  description[off++] = 1; // configurationVersion
+  description[off++] = profile; // AVCProfileIndication
+  description[off++] = compat; // profile_compatibility
+  description[off++] = level; // AVCLevelIndication
+  description[off++] = 0xff; // 6 reserved 1-bits + lengthSizeMinusOne (3 => 4-byte lengths)
+  description[off++] = 0xe1; // 3 reserved 1-bits + numOfSequenceParameterSets (1)
+  description.writeUInt16BE(sps.length, off);
+  off += 2;
+  sps.copy(description, off);
+  off += sps.length;
+  description[off++] = 1; // numOfPictureParameterSets
+  description.writeUInt16BE(pps.length, off);
+  off += 2;
+  pps.copy(description, off);
+
+  return { codec, description };
+}
+
+/** Convert raw NAL units (without start codes) into an AVCC 4-byte length-prefixed sample. */
+export function nalsToAvccSample(nals: Buffer[]): Buffer {
+  let total = 0;
+  for (const n of nals) {
+    total += 4 + n.length;
+  }
+  const out = Buffer.allocUnsafe(total);
+  let off = 0;
+  for (const n of nals) {
+    out.writeUInt32BE(n.length, off);
+    off += 4;
+    n.copy(out, off);
+    off += n.length;
+  }
+  return out;
+}
+
 /**
  * Stateful RTP H.264 depacketizer supporting Single NAL (1-23), STAP-A (24), and FU-A (28).
- * Tracks the latest SPS/PPS and emits complete Annex-B keyframe buffers (SPS + PPS + IDR).
+ * Tracks the latest SPS/PPS and emits complete Access Units (both keyframes and delta frames)
+ * as well as Annex-B keyframe buffers via pushPacket().
  */
 export class H264Depacketizer {
   private sps: Buffer | null = null;
@@ -31,7 +98,8 @@ export class H264Depacketizer {
   private currentAuNals: Buffer[] = [];
   private currentAuHasIdr = false;
 
-  pushPacket(payload: Buffer, marker: boolean): Buffer | null {
+  /** Push one RTP payload and return a complete Access Unit on marker=true once SPS+PPS are known. */
+  pushPacketUnit(payload: Buffer, marker: boolean): H264AccessUnit | null {
     if (payload.length === 0) return null;
     const header = payload[0];
     const nalType = header & 0x1f;
@@ -73,21 +141,41 @@ export class H264Depacketizer {
     if (!marker) return null;
 
     const hasIdr = this.currentAuHasIdr;
-    const nals = this.currentAuNals;
+    const rawNals = this.currentAuNals;
     this.currentAuNals = [];
     this.currentAuHasIdr = false;
 
-    if (!hasIdr || !this.sps || !this.pps) {
+    if (!this.sps || !this.pps) {
       return null;
     }
 
-    const out: Buffer[] = [START_CODE, this.sps, START_CODE, this.pps];
-    for (const n of nals) {
+    const sliceNals: Buffer[] = [];
+    for (const n of rawNals) {
       const t = n[0] & 0x1f;
       if (t === NAL_SPS || t === NAL_PPS) continue;
+      sliceNals.push(n);
+    }
+    if (sliceNals.length === 0) {
+      return null;
+    }
+
+    const out: Buffer[] = hasIdr ? [START_CODE, this.sps, START_CODE, this.pps] : [];
+    for (const n of sliceNals) {
       out.push(START_CODE, n);
     }
-    return Buffer.concat(out);
+    return {
+      nals: sliceNals,
+      sps: this.sps,
+      pps: this.pps,
+      isKeyframe: hasIdr,
+      annexB: Buffer.concat(out),
+    };
+  }
+
+  /** Push one RTP payload and return a complete Annex-B keyframe buffer (SPS+PPS+IDR) on IDR access units. */
+  pushPacket(payload: Buffer, marker: boolean): Buffer | null {
+    const au = this.pushPacketUnit(payload, marker);
+    return au?.isKeyframe ? au.annexB : null;
   }
 
   private resetFu(): void {
@@ -369,29 +457,42 @@ function runFfmpeg(args: string[], stdinData?: Buffer): Promise<Buffer> {
   });
 }
 
+export async function decodeAnnexBToPngBuffer(
+  annexB: Buffer,
+  displayWidth?: number,
+  displayHeight?: number,
+): Promise<{ png: Buffer; width: number; height: number }> {
+  const frame = decodeAnnexBWasm(annexB, displayWidth, displayHeight);
+  if (frame) {
+    const rgb = yuv420ToRgb(frame);
+    const png = encodePng(frame.width, frame.height, rgb, 3);
+    return { png, width: frame.width, height: frame.height };
+  }
+
+  // Fallback to system ffmpeg if stream uses an H.264 profile unsupported by TinyH264 WASM.
+  try {
+    const png = await runFfmpeg(
+      ["-loglevel", "error", "-f", "h264", "-i", "pipe:0", "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"],
+      annexB,
+    );
+    const decoded = decodePng(png);
+    return { png, width: decoded.width || (displayWidth ?? 0), height: decoded.height || (displayHeight ?? 0) };
+  } catch (err) {
+    throw new Error(
+      `Failed to decode H.264 frame with bundled WASM decoder and ffmpeg fallback (${err instanceof Error ? err.message : String(err)})`,
+    );
+  }
+}
+
 export async function decodeAnnexBToPng(
   annexB: Buffer,
   outPath: string,
   displayWidth?: number,
   displayHeight?: number,
 ): Promise<{ width: number; height: number }> {
-  const frame = decodeAnnexBWasm(annexB, displayWidth, displayHeight);
-  if (frame) {
-    const rgb = yuv420ToRgb(frame);
-    const png = encodePng(frame.width, frame.height, rgb, 3);
-    fs.writeFileSync(outPath, png);
-    return { width: frame.width, height: frame.height };
-  }
-
-  // Fallback to system ffmpeg if stream uses an H.264 profile unsupported by TinyH264 WASM.
-  try {
-    await runFfmpeg(["-loglevel", "error", "-y", "-f", "h264", "-i", "pipe:0", "-frames:v", "1", outPath], annexB);
-    return { width: displayWidth ?? 0, height: displayHeight ?? 0 };
-  } catch (err) {
-    throw new Error(
-      `Failed to decode H.264 frame with bundled WASM decoder and ffmpeg fallback (${err instanceof Error ? err.message : String(err)})`,
-    );
-  }
+  const { png, width, height } = await decodeAnnexBToPngBuffer(annexB, displayWidth, displayHeight);
+  fs.writeFileSync(outPath, png);
+  return { width, height };
 }
 
 /** Downscale an Annex-B H.264 keyframe to 64x36 raw 8-bit grayscale directly from the Y plane. */
