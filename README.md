@@ -14,6 +14,7 @@
 | [`ko-article-html`](./ko-article-html) | 웹 아티클을 빠짐없이 한국어로 번역하고, 원문 그림·애니메이션까지 담은 단일 HTML로 패키징한다 | "이 글 전체 번역해서 팀에 공유할 HTML로 만들어줘" |
 | [`orchestrator`](./orchestrator) | 메인 에이전트는 사용자 의도 파악과 계획만 맡고, 구현·조사·테스트·리뷰는 반드시 서브에이전트에 위임한다. 스폰 전에 모델과 thinking effort를 묻는다 | "오케스트레이터로 진행해줘" |
 | [`pseudocodify`](./pseudocodify) | Convert a skill (SKILL.md) or any procedural document (README, runbook, guide) into structured pseudocode showing flow, branches, loops, approval points, and invariants at a glance, optionally with "why" comments. Read-only by default. Use when the user asks e.g. "pseudocodify this", "convert this skill to pseudocode", "이 스킬 수도 코드로 바꿔줘", "이유는 주석으로 달아줘". | |
+| [`socratic-tutor`](./socratic-tutor) | 소크라테스식 문답법으로 주제를 마스터할 때까지 가르치는 개인 튜터. 진단 평가·0~5레벨 스킬 맵·한 번에 한 질문·간격 복습·최종 평가로 진행한다. 원본: [janestreet/agent_skills](https://github.com/janestreet/agent_skills/tree/master/socratic-tutor) ([`45a7e47`](https://github.com/janestreet/agent_skills/commit/45a7e47ad18b692e0df94df5619bc38b482f3d51), MIT) | "가르쳐줘", "퀴즈 내줘", "teach me" |
 
 ## 설치
 
