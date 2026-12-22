@@ -1,6 +1,6 @@
 ---
 name: orchestrator
-description: '오케스트레이터 모드. 메인 에이전트는 사용자 의도 파악과 계획을 전담하고, 실제 작업(코드 읽기·수정, 조사, 테스트, 리뷰)은 반드시 하위 에이전트를 스폰해서 맡긴다. 서브에이전트는 고정 설정(provider `pi`, model `meridian/claude-opus-5-6`, thinking `high`)으로 스폰한다. 트리거: "오케스트레이터로", "오케스트레이터 모드", "하위 에이전트로 돌려", "서브에이전트 써서", "직접 하지 말고 위임해", "orchestrate".'
+description: '오케스트레이터 모드. 메인 에이전트는 사용자 의도 파악과 계획을 전담하고, 실제 작업(코드 읽기·수정, 조사, 테스트, 리뷰)은 반드시 하위 에이전트를 스폰해서 맡긴다. 서브에이전트는 고정 설정(provider `antigravity`, model `gemini-helium`, thought_level `high`)으로 스폰한다. 트리거: "오케스트레이터로", "오케스트레이터 모드", "하위 에이전트로 돌려", "서브에이전트 써서", "직접 하지 말고 위임해", "orchestrate".'
 ---
 
 # 오케스트레이터 모드
@@ -33,11 +33,11 @@ description: '오케스트레이터 모드. 메인 에이전트는 사용자 의
 
 묻지 않는다. 모든 서브에이전트는 아래 설정으로 스폰한다:
 
-- provider: `pi` (Pi)
-- model: `meridian/claude-opus-5-6` (Claude Opus 5.6 via Meridian)
-- thinking: `high`
+- provider: `antigravity` (Antigravity)
+- model: `gemini-helium` (Gemini Helium)
+- thought_level: `high`
 
-`delegate_task`의 `target`: `{"providerInstanceId": "pi", "model": "meridian/claude-opus-5-6", "options": {"thinking": "high"}}`
+`delegate_task`의 `target`: `{"providerInstanceId": "antigravity", "model": "gemini-helium", "options": {"thought_level": "high"}}`
 
 사용자가 이번 세션에서 다른 모델을 지정했을 때만 그 값을 쓴다. 이 provider·모델을 쓸 수 없으면(`orchestrator_capabilities`에서 비활성 등) 임의로 바꾸지 말고 사용자에게 묻는다.
 
