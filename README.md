@@ -16,6 +16,7 @@
 | [`orchestrator`](./orchestrator) | 메인 에이전트는 사용자 의도 파악과 계획만 맡고, 구현·조사·테스트·리뷰는 반드시 서브에이전트에 위임한다. 스폰 전에 모델과 thinking effort를 묻는다 | "오케스트레이터로 진행해줘" |
 | [`pseudocodify`](./pseudocodify) | Convert a skill (SKILL.md) or any procedural document (README, runbook, guide) into structured pseudocode showing flow, branches, loops, approval points, and invariants at a glance, optionally with "why" comments. Read-only by default. Use when the user asks e.g. "pseudocodify this", "convert this skill to pseudocode", "이 스킬 수도 코드로 바꿔줘", "이유는 주석으로 달아줘". | |
 | [`socratic-tutor`](./socratic-tutor) | 소크라테스식 문답법으로 주제를 마스터할 때까지 가르치는 개인 튜터. 진단 평가·0~5레벨 스킬 맵·한 번에 한 질문·간격 복습·최종 평가로 진행한다. 원본: [janestreet/agent_skills](https://github.com/janestreet/agent_skills/tree/master/socratic-tutor) ([`45a7e47`](https://github.com/janestreet/agent_skills/commit/45a7e47ad18b692e0df94df5619bc38b482f3d51), MIT) | "가르쳐줘", "퀴즈 내줘", "teach me" |
+| [`visual-explainer`](./visual-explainer) | AI가 만든 코드·변경사항(git diff/PR)·파이프라인·버그 수정을 사람이 30초 안에 이해하고 검증할 수 있도록 단일 오프라인 HTML 인터랙티브 설명 아티팩트로 만든다. 자동 재생 16:9 모션 스테이지, 하단 세그먼트 타임라인, `custom-svg` 자동 도식, 실제 `fileRef` 근거, AI 트레이드오프, 리뷰 체크포인트, 클릭 복사 후속 질문을 포함한다 | "방금 한 거 이해되게 시각화해줘", "이 코드 어떻게 돌아가는지 설명용 아티팩트 만들어줘", "PR 리뷰용 시각화" |
 
 ## 설치
 

@@ -1,0 +1,1015 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<meta name="description" content="{{DESCRIPTION}}">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable.min.css">
+<style>
+:root{
+  --bg:#faf9f5; --fg:#18181b; --muted:#5f5d57; --line:#e4e1d8;
+  --card:#ffffff; --card-soft:#f2f0e8; --accent:#c96442; --accent-soft:#f6e6dd;
+  --code-bg:#efede5; --shadow:0 18px 46px -22px rgba(15,23,42,.24);
+  --mono:ui-monospace,"SFMono-Regular","JetBrains Mono","Fira Code",Menlo,Consolas,monospace;
+  --sans:"Pretendard Variable",Pretendard,-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR","Segoe UI",sans-serif;
+}
+[data-theme="dark"]{
+  --bg:#141413; --fg:#ecebe6; --muted:#a5a298; --line:#2e2d29;
+  --card:#1e1e1b; --card-soft:#262521; --accent:#e08a68; --accent-soft:#33261f;
+  --code-bg:#252420; --shadow:0 22px 54px -22px rgba(0,0,0,.65);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--bg); color:var(--fg); font-family:var(--sans);
+  font-size:15px; line-height:1.65; word-break:keep-all; overflow-wrap:break-word;
+  -webkit-font-smoothing:antialiased; overflow-x:clip;
+}
+button{font:inherit; color:inherit}
+code,pre,.mono{font-family:var(--mono)}
+
+/* Top navigation bar */
+.topbar{
+  position:sticky; top:0; z-index:30;
+  background:color-mix(in srgb,var(--bg) 88%,transparent);
+  backdrop-filter:blur(10px); border-bottom:1px solid var(--line);
+}
+.topbar-in{
+  max-width:1080px; margin:0 auto; padding:10px 20px;
+  display:flex; align-items:center; gap:10px;
+}
+.badge{
+  font-size:11px; font-weight:700; letter-spacing:.06em; text-transform:uppercase;
+  color:var(--accent); background:var(--accent-soft); padding:3px 8px; border-radius:999px;
+  white-space:nowrap;
+}
+.top-title{font-weight:700; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.top-actions{margin-left:auto; display:flex; align-items:center; gap:6px}
+.icon-btn{
+  background:var(--card-soft); border:1px solid var(--line); border-radius:8px;
+  padding:5px 10px; font-size:12.5px; font-weight:600; cursor:pointer;
+  transition:border-color .15s, background .15s; white-space:nowrap;
+}
+.icon-btn:hover{border-color:var(--accent)}
+.icon-btn[aria-pressed="true"]{background:var(--accent-soft); border-color:var(--accent); color:var(--accent)}
+
+/* Main layout */
+.wrap{max-width:1080px; margin:0 auto; padding:20px 20px 64px; overflow-x:clip}
+header.hero{margin-bottom:16px}
+.hero-row{display:flex; flex-wrap:wrap; align-items:flex-end; justify-content:space-between; gap:12px}
+.hero-row > div{min-width:0; max-width:100%}
+header.hero h1{margin:0; font-size:clamp(22px,3vw,30px); line-height:1.25; letter-spacing:-.02em}
+header.hero p.sub{margin:6px 0 0; color:var(--muted); font-size:15px}
+.stats{display:flex; flex-wrap:wrap; gap:8px; max-width:100%}
+.stat-pill{
+  background:var(--card); border:1px solid var(--line); border-radius:10px;
+  padding:6px 12px; display:flex; flex-direction:column; min-width:92px; max-width:100%;
+}
+.stat-pill span{font-size:11px; color:var(--muted)}
+.stat-pill b{font-size:13.5px; color:var(--fg)}
+
+/* Stage shell (Boris-style motion canvas) */
+.stage-card{
+  border-radius:18px; overflow:hidden; box-shadow:var(--shadow);
+  border:1px solid var(--line); background:var(--card);
+}
+.stage{
+  position:relative; min-height:470px; aspect-ratio:16/9;
+  display:flex; flex-direction:column; justify-content:space-between;
+  padding:28px 34px 18px;
+  transition:background-color 480ms cubic-bezier(.22,1,.36,1), color 360ms ease;
+  overflow:hidden;
+}
+
+/* Stage mood palettes */
+.stage[data-mood="amber"]{
+  background:#f5d547; color:#18181b;
+  --st-muted:rgba(24,24,27,.68); --st-surface:rgba(255,255,255,.36);
+  --st-border:rgba(24,24,27,.14); --st-accent:#111827; --st-accent-fg:#f5d547;
+  --st-bar-track:rgba(24,24,27,.18); --st-bar-fill:#18181b;
+  --st-hl:rgba(24,24,27,.10); --st-add:rgba(22,101,52,.16); --st-rem:rgba(185,28,28,.15);
+}
+.stage[data-mood="paper"]{
+  background:#eef1f5; color:#172030;
+  --st-muted:rgba(23,32,48,.64); --st-surface:rgba(255,255,255,.78);
+  --st-border:rgba(23,32,48,.11); --st-accent:#1d4ed8; --st-accent-fg:#ffffff;
+  --st-bar-track:rgba(23,32,48,.14); --st-bar-fill:#1e293b;
+  --st-hl:rgba(29,78,216,.11); --st-add:rgba(22,163,74,.14); --st-rem:rgba(220,38,38,.12);
+}
+.stage[data-mood="cobalt"]{
+  background:#2463a6; color:#f8fafc;
+  --st-muted:rgba(248,250,252,.78); --st-surface:rgba(15,23,42,.26);
+  --st-border:rgba(248,250,252,.20); --st-accent:#f5d547; --st-accent-fg:#111827;
+  --st-bar-track:rgba(248,250,252,.24); --st-bar-fill:#f5d547;
+  --st-hl:rgba(245,213,71,.22); --st-add:rgba(74,222,128,.22); --st-rem:rgba(248,113,113,.22);
+}
+.stage[data-mood="mint"]{
+  background:#e5f5ec; color:#102a1f;
+  --st-muted:rgba(16,42,31,.68); --st-surface:rgba(255,255,255,.72);
+  --st-border:rgba(16,42,31,.13); --st-accent:#0f766e; --st-accent-fg:#ffffff;
+  --st-bar-track:rgba(16,42,31,.15); --st-bar-fill:#0f766e;
+  --st-hl:rgba(15,118,110,.13); --st-add:rgba(21,128,61,.16); --st-rem:rgba(185,28,28,.13);
+}
+.stage[data-mood="coral"]{
+  background:#fdece7; color:#2b1510;
+  --st-muted:rgba(43,21,16,.68); --st-surface:rgba(255,255,255,.74);
+  --st-border:rgba(43,21,16,.13); --st-accent:#c2410c; --st-accent-fg:#ffffff;
+  --st-bar-track:rgba(43,21,16,.15); --st-bar-fill:#c2410c;
+  --st-hl:rgba(194,65,12,.14); --st-add:rgba(21,128,61,.14); --st-rem:rgba(185,28,28,.18);
+}
+.stage[data-mood="slate"]{
+  background:#151a23; color:#f1f5f9;
+  --st-muted:rgba(226,232,240,.68); --st-surface:rgba(255,255,255,.06);
+  --st-border:rgba(226,232,240,.14); --st-accent:#f5d547; --st-accent-fg:#111827;
+  --st-bar-track:rgba(226,232,240,.18); --st-bar-fill:#f5d547;
+  --st-hl:rgba(245,213,71,.18); --st-add:rgba(74,222,128,.18); --st-rem:rgba(248,113,113,.20);
+}
+
+.stage-body{
+  flex:1; display:flex; align-items:center; justify-content:center;
+  min-height:0; min-width:0; width:100%; position:relative;
+}
+.scene-enter{animation:sceneIn .42s cubic-bezier(.22,1,.36,1) both}
+@keyframes sceneIn{
+  from{opacity:0; transform:translateY(10px) scale(.99)}
+  to{opacity:1; transform:translateY(0) scale(1)}
+}
+@keyframes popIn{
+  from{opacity:0; transform:scale(.6)}
+  to{opacity:1; transform:scale(1)}
+}
+@keyframes slideIn{
+  from{opacity:0; transform:translateX(-8px)}
+  to{opacity:1; transform:translateX(0)}
+}
+
+/* Scene: title */
+.sc-title{text-align:center; width:100%; max-width:760px; padding:12px; min-width:0}
+.sc-kicker{
+  font-size:12px; font-weight:700; letter-spacing:.12em; text-transform:uppercase;
+  color:var(--st-muted); margin-bottom:10px;
+}
+.sc-title h2{
+  margin:0; font-family:var(--mono); font-size:clamp(21px,4.5vw,46px);
+  line-height:1.18; letter-spacing:-.025em; overflow-wrap:anywhere;
+}
+.sc-title p{margin:14px auto 0; font-size:clamp(14px,1.7vw,18px); color:var(--st-muted); max-width:600px}
+.sc-pills{display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin-top:20px}
+.sc-pill{
+  font-size:12.5px; font-weight:600; padding:5px 12px; border-radius:999px;
+  background:var(--st-surface); border:1px solid var(--st-border); max-width:100%;
+}
+
+/* Scene: split (Before/After or Input/Output) */
+.sc-split-wrap{position:absolute; inset:-28px -34px 12px; min-width:0}
+.sc-split{
+  width:100%; height:100%; display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr); overflow:hidden;
+}
+.split-pane{
+  padding:46px 26px 22px; display:flex; flex-direction:column; justify-content:center;
+  position:relative; min-width:0; overflow:hidden;
+}
+.split-pane[data-mood="amber"]{background:#f5d547; color:#18181b; --p-muted:rgba(24,24,27,.65); --p-code:rgba(255,255,255,.32)}
+.split-pane[data-mood="cobalt"]{background:#2463a6; color:#f8fafc; --p-muted:rgba(248,250,252,.78); --p-code:rgba(15,23,42,.26)}
+.split-pane[data-mood="paper"]{background:#eef1f5; color:#172030; --p-muted:rgba(23,32,48,.64); --p-code:rgba(255,255,255,.78)}
+.split-pane[data-mood="mint"]{background:#e5f5ec; color:#102a1f; --p-muted:rgba(16,42,31,.66); --p-code:rgba(255,255,255,.72)}
+.split-pane[data-mood="coral"]{background:#fdece7; color:#2b1510; --p-muted:rgba(43,21,16,.66); --p-code:rgba(255,255,255,.74)}
+.split-pane[data-mood="slate"]{background:#151a23; color:#f1f5f9; --p-muted:rgba(226,232,240,.68); --p-code:rgba(255,255,255,.07)}
+.split-label{
+  font-size:11.5px; font-weight:700; letter-spacing:.08em; text-transform:uppercase;
+  color:var(--p-muted); margin-bottom:10px;
+}
+.split-code{
+  margin:0; padding:14px 16px; border-radius:12px; background:var(--p-code);
+  font-size:12.5px; line-height:1.58; overflow-x:auto; white-space:pre;
+  max-width:100%; -webkit-overflow-scrolling:touch;
+}
+.split-banner{
+  position:absolute; top:14px; left:0; right:0; width:fit-content; margin:0 auto; z-index:4;
+  background:rgba(15,23,42,.84); color:#fff; padding:5px 14px; border-radius:999px;
+  font-size:12.5px; font-weight:700; backdrop-filter:blur(6px); white-space:nowrap;
+  max-width:92%; overflow:hidden; text-overflow:ellipsis;
+}
+
+/* Scene: code-step & diagram shared 2-col layout */
+.sc-cols{
+  width:100%; height:100%; display:grid; grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);
+  gap:28px; align-items:center; min-width:0;
+}
+.sc-cols > *{min-width:0}
+.sc-aside{min-width:0; padding-right:4px}
+.sc-aside h2{margin:0; font-size:clamp(21px,2.8vw,34px); line-height:1.2; letter-spacing:-.02em}
+.sc-fileref{
+  display:inline-block; margin-top:8px; font-family:var(--mono); font-size:12px;
+  padding:3px 8px; border-radius:6px; background:var(--st-surface);
+  border:1px solid var(--st-border); color:var(--st-muted);
+  max-width:100%; overflow-wrap:anywhere;
+}
+.sc-aside p{margin:12px 0 0; font-size:15px; line-height:1.58; color:var(--st-muted)}
+.sc-tags{display:flex; flex-wrap:wrap; gap:6px; margin-top:14px}
+.sc-tag{
+  font-size:11.5px; font-weight:600; padding:3px 9px; border-radius:999px;
+  background:var(--st-surface); border:1px solid var(--st-border);
+}
+
+/* Code step lines */
+.code-box{
+  background:var(--st-surface); border:1px solid var(--st-border); border-radius:14px;
+  padding:14px 14px 12px; min-width:0; overflow:hidden;
+}
+.code-head{
+  font-family:var(--mono); font-size:11.5px; color:var(--st-muted);
+  margin-bottom:8px; padding-bottom:6px; border-bottom:1px solid var(--st-border);
+  display:flex; justify-content:space-between; gap:8px;
+}
+.code-lines{font-family:var(--mono); font-size:12.6px; line-height:1.62; overflow-x:auto}
+.cl{
+  display:flex; align-items:baseline; gap:8px; padding:2px 8px; border-radius:6px;
+  white-space:pre;
+}
+.cl-mark{width:14px; flex:0 0 14px; text-align:center; font-weight:800; opacity:.85}
+.cl-text{flex:1}
+.cl-note{
+  font-family:var(--sans); font-size:11px; font-weight:600; padding:1px 7px;
+  border-radius:999px; background:var(--st-accent); color:var(--st-accent-fg);
+  margin-left:8px; white-space:nowrap;
+}
+.cl[data-state="dim"]{opacity:.42}
+.cl[data-state="check"] .cl-mark{color:var(--st-accent); animation:popIn .28s ease both}
+.cl[data-state="add"]{background:var(--st-add); font-weight:600}
+.cl[data-state="remove"]{background:var(--st-rem); text-decoration:line-through; opacity:.78}
+.cl[data-state="focus"]{background:var(--st-hl); box-shadow:inset 3px 0 0 var(--st-accent); font-weight:600}
+
+/* Diagram canvas */
+.diag-wrap{
+  width:100%; height:100%; display:flex; flex-direction:column; justify-content:center;
+  min-width:0;
+}
+.diag-svg{width:100%; height:auto; max-height:360px; display:block; overflow:visible}
+.diag-node{cursor:pointer; transition:transform .18s ease, opacity .18s ease}
+.diag-node:hover rect.nbox{filter:brightness(1.06)}
+.diag-node.active rect.nbox{stroke-width:2.5}
+.node-tip{
+  margin-top:10px; padding:8px 12px; border-radius:10px; font-size:12.5px;
+  background:var(--st-surface); border:1px solid var(--st-border); color:var(--st-muted);
+  min-height:36px; display:flex; align-items:center; gap:8px;
+}
+.node-tip b{color:inherit; font-family:var(--mono)}
+
+/* Scene: decision */
+.sc-dec{width:100%; display:flex; flex-direction:column; gap:16px; min-width:0}
+.sc-dec-head{display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:8px}
+.sc-dec-head h2{margin:0; font-size:clamp(20px,2.5vw,28px)}
+.sc-dec-head p{margin:4px 0 0; color:var(--st-muted); font-size:14.5px; width:100%}
+.dec-grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr)); gap:14px}
+.dec-opt{
+  background:var(--st-surface); border:1.5px solid var(--st-border); border-radius:14px;
+  padding:16px 18px; display:flex; flex-direction:column; gap:8px; min-width:0;
+}
+.dec-opt.chosen{border-color:var(--st-accent); box-shadow:0 0 0 1px var(--st-accent)}
+.dec-opt.rejected{opacity:.76}
+.dec-verdict{
+  font-size:11px; font-weight:800; letter-spacing:.06em; text-transform:uppercase;
+  display:inline-flex; align-self:flex-start; padding:2px 8px; border-radius:999px;
+}
+.dec-opt.chosen .dec-verdict{background:var(--st-accent); color:var(--st-accent-fg)}
+.dec-opt.rejected .dec-verdict{background:var(--st-border); color:var(--st-muted)}
+.dec-opt h3{margin:0; font-size:16px}
+.dec-list{margin:0; padding:0; list-style:none; font-size:13px; color:var(--st-muted)}
+.dec-list li{margin:4px 0; padding-left:16px; position:relative}
+.dec-list li.pro::before{content:"+"; position:absolute; left:0; font-weight:800; color:var(--st-accent)}
+.dec-list li.con::before{content:"−"; position:absolute; left:0; font-weight:800; opacity:.7}
+
+/* Custom SVG scene */
+.custom-svg-box{
+  background:var(--st-surface); border:1px solid var(--st-border); border-radius:14px;
+  padding:14px; display:flex; align-items:center; justify-content:center;
+}
+.custom-svg-box svg{width:100%; height:auto; max-height:340px; display:block}
+
+/* Segmented timeline bar (Boris Cherny signature!) */
+.timeline{
+  display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:6px;
+  padding-top:12px; position:relative; z-index:5;
+}
+.seg{
+  background:none; border:0; padding:0; text-align:left; cursor:pointer;
+  display:flex; flex-direction:column; gap:5px; min-width:0;
+}
+.seg-track{
+  height:4px; border-radius:999px; background:var(--st-bar-track); overflow:hidden;
+}
+.seg-fill{
+  height:100%; width:0%; background:var(--st-bar-fill); border-radius:999px;
+}
+.seg.done .seg-fill{width:100%}
+.seg-label{
+  font-size:11px; line-height:1.2; color:var(--st-muted); font-family:var(--mono);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  transition:color .15s, font-weight .15s;
+}
+.seg.active .seg-label{color:inherit; font-weight:700}
+.seg:hover .seg-label{color:inherit}
+
+/* Stage controls bar */
+.controls{
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px;
+  padding:10px 16px; background:var(--card); border-top:1px solid var(--line);
+  font-size:13px;
+}
+.ctrl-btn{
+  background:var(--card-soft); border:1px solid var(--line); border-radius:8px;
+  padding:5px 11px; cursor:pointer; font-weight:600; display:inline-flex;
+  align-items:center; gap:5px;
+}
+.ctrl-btn.primary{background:var(--accent); border-color:var(--accent); color:#fff}
+.ctrl-btn:hover{border-color:var(--accent)}
+.ctrl-meta{font-family:var(--mono); font-size:12px; color:var(--muted); margin-left:4px}
+.ctrl-right{margin-left:auto; display:flex; align-items:center; gap:6px}
+.kbd-hint{font-size:11.5px; color:var(--muted)}
+
+/* Comprehension & Review Companion */
+.panel{
+  background:var(--card); border:1px solid var(--line); border-radius:14px;
+  padding:18px 20px; margin-top:16px; min-width:0;
+}
+.panel-head{
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 10px;
+  margin-bottom:10px;
+}
+.panel-head h2{margin:0; font-size:15.5px; letter-spacing:-.01em; min-width:0}
+.panel-sub{font-size:12.5px; color:var(--muted)}
+.scene-detail-body{font-size:15px; line-height:1.72; color:var(--fg); margin:0}
+.file-chip{
+  font-family:var(--mono); font-size:11.5px; color:var(--accent);
+  background:var(--accent-soft); padding:2px 8px; border-radius:6px;
+  max-width:100%; overflow-wrap:anywhere;
+}
+
+.review-grid{display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:16px; margin-top:16px}
+.review-grid .panel{margin-top:0}
+
+.dec-card{
+  padding:12px 14px; border-radius:10px; background:var(--card-soft);
+  border:1px solid var(--line); margin-bottom:10px; min-width:0;
+}
+.dec-card:last-child{margin-bottom:0}
+.dec-card h3{margin:0 0 6px; font-size:14px; display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 8px; align-items:center}
+.dec-row{font-size:13px; margin:4px 0; color:var(--muted); overflow-wrap:anywhere}
+.dec-row b{color:var(--fg)}
+
+.cp-item{
+  display:flex; align-items:flex-start; gap:10px; padding:10px 12px;
+  border-radius:10px; background:var(--card-soft); border:1px solid var(--line);
+  margin-bottom:8px; cursor:pointer; transition:opacity .15s; min-width:0;
+}
+.cp-item > div{min-width:0; flex:1}
+.cp-item:last-child{margin-bottom:0}
+.cp-item input{margin-top:3px; accent-color:var(--accent); width:16px; height:16px; flex:0 0 16px; cursor:pointer}
+.cp-item.checked{opacity:.6}
+.cp-item.checked .cp-title{text-decoration:line-through}
+.cp-title{font-weight:700; font-size:13.5px; display:flex; flex-wrap:wrap; align-items:center; gap:6px}
+.cp-desc{font-size:13px; color:var(--muted); margin-top:3px; overflow-wrap:anywhere}
+.sev{font-size:10.5px; font-weight:700; padding:1px 6px; border-radius:999px}
+.sev-high{background:#fee2e2; color:#991b1b}
+.sev-medium{background:#fef3c7; color:#92400e}
+.sev-low{background:#e0f2fe; color:#075985}
+[data-theme="dark"] .sev-high{background:#451a1a; color:#fca5a5}
+[data-theme="dark"] .sev-medium{background:#422d10; color:#fcd34d}
+[data-theme="dark"] .sev-low{background:#122c3f; color:#7dd3fc}
+
+.followups{display:flex; flex-wrap:wrap; gap:8px}
+.fq-btn{
+  text-align:left; background:var(--card-soft); border:1px solid var(--line);
+  border-radius:10px; padding:9px 13px; font-size:13.5px; cursor:pointer;
+  transition:border-color .15s, background .15s; display:inline-flex; align-items:center; gap:8px;
+}
+.fq-btn:hover{border-color:var(--accent); background:var(--accent-soft)}
+.fq-btn .copy-tag{font-size:11px; color:var(--accent); font-weight:700; white-space:nowrap}
+
+footer.meta-foot{
+  margin-top:26px; font-size:12.5px; color:var(--muted); text-align:center;
+}
+
+/* Export mode (?export=1) for clean headless frame capture */
+body.export-mode .topbar,
+body.export-mode header.hero,
+body.export-mode .controls,
+body.export-mode .companion,
+body.export-mode footer.meta-foot{display:none!important}
+body.export-mode .wrap{max-width:none; padding:0}
+body.export-mode .stage-card{border:0; border-radius:0; box-shadow:none}
+body.export-mode .stage{height:720px; aspect-ratio:auto}
+
+@media (max-width:860px){
+  .stage{aspect-ratio:auto; min-height:380px; padding:18px 16px 14px}
+  .stage-body{flex-direction:column; align-items:stretch}
+  .sc-cols{grid-template-columns:minmax(0,1fr); gap:14px}
+  .sc-aside{padding-right:0}
+  .sc-split-wrap{position:static; inset:auto; width:100%; display:flex; flex-direction:column; gap:10px}
+  .sc-split{grid-template-columns:minmax(0,1fr); height:auto; border-radius:12px}
+  .split-pane{padding:16px 14px}
+  .split-banner{position:static; margin:0 auto; max-width:100%; white-space:normal; text-align:center}
+  .review-grid{grid-template-columns:minmax(0,1fr)}
+  .kbd-hint{display:none}
+}
+@media (max-width:600px){
+  .topbar-in{padding:8px 12px; gap:8px}
+  .wrap{padding:14px 12px 48px}
+  .stats{display:grid; grid-template-columns:repeat(auto-fit,minmax(92px,1fr)); width:100%; gap:6px}
+  .stat-pill{min-width:0; padding:6px 10px}
+  .stage{padding:16px 14px 12px; min-height:340px}
+  .sc-title{padding:6px 2px}
+  .code-box{padding:10px 10px 8px}
+  .code-lines{font-size:11.5px; line-height:1.55}
+  .cl{flex-wrap:wrap; white-space:pre-wrap; overflow-wrap:anywhere; gap:4px 6px; padding:3px 6px}
+  .cl-text{min-width:0; flex:1 1 180px}
+  .cl-note{margin-left:20px; white-space:normal; font-size:10.5px}
+  .split-code{font-size:11.5px; padding:11px 12px; white-space:pre-wrap; overflow-wrap:anywhere}
+  .diag-svg{max-height:240px}
+  .node-tip{font-size:12px; flex-wrap:wrap; padding:7px 10px}
+  .dec-opt{padding:13px 14px}
+  .timeline{overflow-x:auto; grid-auto-columns:minmax(56px,1fr); scrollbar-width:none; padding-top:10px; -webkit-overflow-scrolling:touch}
+  .timeline::-webkit-scrollbar{display:none}
+  .controls{padding:10px 12px; gap:6px}
+  .ctrl-btn{padding:5px 9px; font-size:12.5px}
+  .ctrl-right{margin-left:auto}
+  .panel{padding:14px 14px}
+  .fq-btn{width:100%; justify-content:space-between; font-size:13px; padding:9px 11px}
+}
+@media (prefers-reduced-motion:reduce){
+  .scene-enter,.cl,.cl-mark{animation:none!important}
+  .stage{transition:none!important}
+}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="topbar-in">
+    <span class="badge">{{BADGE}}</span>
+    <span class="top-title">{{TITLE}}</span>
+    <div class="top-actions">
+      <button id="theme-btn" class="icon-btn" type="button" title="라이트/다크 전환">테마</button>
+    </div>
+  </div>
+</div>
+
+<div class="wrap">
+  <header class="hero">
+    <div class="hero-row">
+      <div>
+        <h1>{{TITLE}}</h1>
+        <p class="sub">{{SUBTITLE}}</p>
+      </div>
+      <div class="stats" id="hero-stats">{{SSR_STATS}}</div>
+    </div>
+  </header>
+
+  <noscript><div class="panel" style="margin-bottom:14px;border-left:3px solid var(--accent)">이 뷰어는 JavaScript가 꺼져 있어 정적 보기로 표시됩니다. 브라우저에서 열면 자동 재생과 인터랙티브 타임라인이 동작합니다.</div></noscript>
+
+  <section class="stage-card" aria-label="인터랙티브 설명 스테이지">
+    <div id="stage" class="stage" data-mood="{{INITIAL_MOOD}}">
+      <div id="stage-body" class="stage-body">{{SSR_STAGE}}</div>
+      <nav id="timeline" class="timeline" aria-label="단계 타임라인">{{SSR_TIMELINE}}</nav>
+    </div>
+    <div class="controls">
+      <button id="btn-prev" class="ctrl-btn" type="button" aria-label="이전 단계">◀ 이전</button>
+      <button id="btn-play" class="ctrl-btn primary" type="button" aria-label="재생 또는 일시정지">⏸ 일시정지</button>
+      <button id="btn-next" class="ctrl-btn" type="button" aria-label="다음 단계">다음 ▶</button>
+      <span id="ctrl-time" class="ctrl-meta">00:00 / 00:00</span>
+      <span id="ctrl-idx" class="ctrl-meta">1 / 1</span>
+      <div class="ctrl-right">
+        <span class="kbd-hint">Space 재생 · ←→ 이동 · 1–9 점프</span>
+        <button id="btn-speed" class="icon-btn" type="button" title="재생 속도">1x</button>
+        <button id="btn-loop" class="icon-btn" type="button" aria-pressed="true" title="반복 재생">반복</button>
+      </div>
+    </div>
+  </section>
+
+  <div class="companion">
+    <section class="panel" aria-live="polite">
+      <div class="panel-head">
+        <h2 id="detail-title">{{SSR_DETAIL_TITLE}}</h2>
+        <span id="detail-file" class="file-chip" style="display:none"></span>
+      </div>
+      <p id="detail-text" class="scene-detail-body">{{SSR_DETAIL_TEXT}}</p>
+    </section>
+
+    <noscript>{{SSR_NOJS_SCENES}}</noscript>
+
+    <div class="review-grid" id="review-grid">
+      <section class="panel" id="decisions-panel">
+        <div class="panel-head">
+          <h2>AI 설계 결정 &amp; 트레이드오프</h2>
+          <span class="panel-sub" id="decisions-count"></span>
+        </div>
+        <div id="decisions-list">{{SSR_DECISIONS}}</div>
+      </section>
+
+      <section class="panel" id="checkpoints-panel">
+        <div class="panel-head">
+          <h2>사람이 확인할 체크포인트</h2>
+          <span class="panel-sub" id="cp-progress"></span>
+        </div>
+        <div id="checkpoints-list">{{SSR_CHECKPOINTS}}</div>
+      </section>
+    </div>
+
+    <section class="panel" id="followups-panel">
+      <div class="panel-head">
+        <h2>이어서 물어볼 질문</h2>
+        <span class="panel-sub">클릭하면 복사됩니다 · AI에게 바로 후속 질문해 보세요</span>
+      </div>
+      <div id="followups-list" class="followups">{{SSR_FOLLOWUPS}}</div>
+    </section>
+  </div>
+
+  <footer class="meta-foot">
+    <span id="foot-meta"></span> · 단일 HTML 아티팩트 (오프라인 동작)
+  </footer>
+</div>
+
+<script id="explainer-data" type="application/json">{{STORYBOARD_JSON}}</script>
+<script>
+(function(){
+  const DATA = JSON.parse(document.getElementById("explainer-data").textContent);
+  const scenes = DATA.scenes || [];
+  let params;
+  try { params = new URLSearchParams(location.search); } catch { params = new URLSearchParams(); }
+  if (params.get("export") === "1") document.body.classList.add("export-mode");
+
+  // Safe storage helpers (sandboxed iframes / mobile WebViews throw SecurityError on localStorage)
+  function safeGet(k){ try { return window.localStorage.getItem(k); } catch { return null; } }
+  function safeSet(k, v){ try { window.localStorage.setItem(k, v); } catch {} }
+  function prefers(q){ try { return typeof matchMedia === "function" && matchMedia(q).matches; } catch { return false; } }
+
+  // Page theme
+  const themeKey = "ve-theme";
+  const applyTheme = (t) => {
+    document.documentElement.setAttribute("data-theme", t);
+    document.getElementById("theme-btn").textContent = t === "dark" ? "라이트" : "다크";
+  };
+  const savedTheme = safeGet(themeKey) || (prefers("(prefers-color-scheme: dark)") ? "dark" : "light");
+  applyTheme(savedTheme);
+  document.getElementById("theme-btn").addEventListener("click", () => {
+    const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    safeSet(themeKey, next);
+    applyTheme(next);
+  });
+
+  // Escape helper
+  const esc = (s) => String(s ?? "")
+    .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+
+  // Header stats & footer (clear SSR content before hydrating)
+  const statsEl = document.getElementById("hero-stats");
+  statsEl.innerHTML = "";
+  const stats = (DATA.meta && DATA.meta.summaryStats) || [];
+  stats.forEach((st) => {
+    const d = document.createElement("div");
+    d.className = "stat-pill";
+    d.innerHTML = `<span>${esc(st.label)}</span><b>${esc(st.value)}</b>`;
+    statsEl.appendChild(d);
+  });
+  const footParts = [];
+  if (DATA.meta && DATA.meta.target) footParts.push(DATA.meta.target);
+  if (DATA.meta && DATA.meta.date) footParts.push(DATA.meta.date);
+  document.getElementById("foot-meta").textContent = footParts.join(" · ") || DATA.title;
+
+  // Timeline & playback state
+  const stageEl = document.getElementById("stage");
+  const bodyEl = document.getElementById("stage-body");
+  const tlEl = document.getElementById("timeline");
+  tlEl.innerHTML = "";
+  const btnPlay = document.getElementById("btn-play");
+  const btnSpeed = document.getElementById("btn-speed");
+  const btnLoop = document.getElementById("btn-loop");
+  const timeEl = document.getElementById("ctrl-time");
+  const idxEl = document.getElementById("ctrl-idx");
+
+  const speeds = [0.75, 1, 1.5, 0.5];
+  let speedIdx = 1;
+  let speed = 1;
+  let loop = true;
+  let playing = !prefers("(prefers-reduced-motion: reduce)") && !params.has("scene");
+  let idx = Math.max(0, Math.min(scenes.length - 1, Number(params.get("scene") || 0)));
+  let elapsed = 0; // seconds inside current scene
+  let lastTs = null;
+
+  const totalSec = scenes.reduce((a, s) => a + (Number(s.durationSec) || 3.5), 0);
+  const fmt = (sec) => {
+    const s = Math.max(0, Math.floor(sec));
+    return `${String(Math.floor(s/60)).padStart(2,"0")}:${String(s%60).padStart(2,"0")}`;
+  };
+
+  // Build timeline segments
+  const segFills = [];
+  const segBtns = [];
+  scenes.forEach((sc, i) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "seg";
+    btn.title = `${i+1}. ${sc.stepLabel}`;
+    btn.innerHTML = `<div class="seg-track"><div class="seg-fill"></div></div><div class="seg-label">${esc(sc.stepLabel)}</div>`;
+    btn.addEventListener("click", () => goTo(i, true));
+    tlEl.appendChild(btn);
+    segBtns.push(btn);
+    segFills.push(btn.querySelector(".seg-fill"));
+  });
+
+  // Renderers per archetype
+  const NODE_TONES = {
+    navy:  { bg:"#16243b", fg:"#f8fafc", kind:"#93c5fd", stroke:"#1e3a5f" },
+    blue:  { bg:"#2563a8", fg:"#f8fafc", kind:"#dbeafe", stroke:"#1d4ed8" },
+    amber: { bg:"#f5d547", fg:"#18181b", kind:"#713f12", stroke:"#ca8a04" },
+    mint:  { bg:"#0f766e", fg:"#f0fdfa", kind:"#99f6e4", stroke:"#115e59" },
+    coral: { bg:"#c2410c", fg:"#fff7ed", kind:"#fed7aa", stroke:"#9a3412" },
+    slate: { bg:"#334155", fg:"#f8fafc", kind:"#cbd5e1", stroke:"#475569" }
+  };
+
+  function renderDiagram(sc) {
+    const W = 620, H = 340, NW = 138, NH = 56;
+    const nodes = sc.nodes || [];
+    const edges = sc.edges || [];
+    const byId = Object.fromEntries(nodes.map((n) => [n.id, {
+      ...n,
+      cx: Math.max(NW/2 + 8, Math.min(W - NW/2 - 8, (Number(n.x) / 100) * W)),
+      cy: Math.max(NH/2 + 8, Math.min(H - NH/2 - 8, (Number(n.y) / 100) * H))
+    }]));
+
+    let defs = `<defs>
+      <marker id="ve-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="currentColor" opacity="0.58"/>
+      </marker>
+    </defs>`;
+
+    let edgeSvg = "";
+    edges.forEach((e, ei) => {
+      const a = byId[e.from], b = byId[e.to];
+      if (!a || !b) return;
+      const dx = b.cx - a.cx, dy = b.cy - a.cy;
+      let x1, y1, x2, y2, c1x, c1y, c2x, c2y;
+      if (Math.abs(dy) >= Math.abs(dx) * 0.65) {
+        const dir = dy >= 0 ? 1 : -1;
+        x1 = a.cx; y1 = a.cy + dir * (NH / 2);
+        x2 = b.cx; y2 = b.cy - dir * (NH / 2 + 4);
+        const my = (y1 + y2) / 2;
+        c1x = x1; c1y = my; c2x = x2; c2y = my;
+      } else {
+        const dir = dx >= 0 ? 1 : -1;
+        x1 = a.cx + dir * (NW / 2); y1 = a.cy;
+        x2 = b.cx - dir * (NW / 2 + 4); y2 = b.cy;
+        const mx = (x1 + x2) / 2;
+        c1x = mx; c1y = y1; c2x = mx; c2y = y2;
+      }
+      const pathId = `ve-edge-${ei}`;
+      const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+      edgeSvg += `<path id="${pathId}" d="${d}" fill="none" stroke="currentColor" stroke-opacity="0.42" stroke-width="2" marker-end="url(#ve-arrow)"/>`;
+      if (e.animated) {
+        edgeSvg += `<circle r="4" fill="var(--st-accent)"><animateMotion dur="2.1s" repeatCount="indefinite" path="${d}"/></circle>`;
+      }
+      if (e.label) {
+        const lx = (x1 + x2) / 2, ly = (y1 + y2) / 2 - 6;
+        edgeSvg += `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-size="11" font-family="var(--mono)" fill="currentColor" opacity="0.68">${esc(e.label)}</text>`;
+      }
+    });
+
+    let nodeSvg = "";
+    nodes.forEach((n, ni) => {
+      const p = byId[n.id];
+      const t = NODE_TONES[n.tone] || NODE_TONES.navy;
+      const rx = p.cx - NW/2, ry = p.cy - NH/2;
+      nodeSvg += `
+        <g class="diag-node" data-nid="${esc(n.id)}" tabindex="0" role="button" aria-label="${esc(n.label)}">
+          <rect class="nbox" x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" width="${NW}" height="${NH}" rx="10" fill="${t.bg}" stroke="${t.stroke}" stroke-width="1.2"/>
+          ${n.kind ? `<text x="${p.cx.toFixed(1)}" y="${(ry + 19).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" letter-spacing="0.08em" fill="${t.kind}">${esc(n.kind)}</text>` : ""}
+          <text x="${p.cx.toFixed(1)}" y="${(ry + (n.kind ? 39 : 33)).toFixed(1)}" text-anchor="middle" font-size="14" font-weight="700" font-family="var(--mono)" fill="${t.fg}">${esc(n.label)}</text>
+        </g>`;
+    });
+
+    const firstNote = nodes.find((n) => n.note);
+    return `
+      <div class="sc-cols scene-enter">
+        <div class="diag-wrap">
+          <svg class="diag-svg" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">${defs}${edgeSvg}${nodeSvg}</svg>
+          <div class="node-tip" id="diag-tip">${firstNote ? `<b>${esc(firstNote.label)}</b> <span>${esc(firstNote.note)}</span>` : "노드를 클릭하면 세부 설명이 표시됩니다."}</div>
+        </div>
+        <div class="sc-aside">
+          <h2>${esc(sc.headline)}</h2>
+          ${sc.fileRef ? `<span class="sc-fileref">${esc(sc.fileRef)}</span>` : ""}
+          <p>${esc(sc.summary)}</p>
+          ${(sc.tags && sc.tags.length) ? `<div class="sc-tags">${sc.tags.map((t) => `<span class="sc-tag">${esc(t)}</span>`).join("")}</div>` : ""}
+        </div>
+      </div>`;
+  }
+
+  function renderScene(sc) {
+    stageEl.setAttribute("data-mood", sc.theme || "paper");
+    let html = "";
+
+    if (sc.type === "title") {
+      html = `
+        <div class="sc-title scene-enter">
+          ${sc.kicker ? `<div class="sc-kicker">${esc(sc.kicker)}</div>` : ""}
+          <h2>${esc(sc.headline)}</h2>
+          <p>${esc(sc.summary)}</p>
+          ${(sc.pills && sc.pills.length) ? `<div class="sc-pills">${sc.pills.map((p) => `<span class="sc-pill">${esc(p)}</span>`).join("")}</div>` : ""}
+        </div>`;
+    } else if (sc.type === "split") {
+      const L = sc.left || {}, R = sc.right || {};
+      html = `
+        <div class="sc-split-wrap scene-enter">
+          <div class="split-banner">${esc(sc.headline)}</div>
+          <div class="sc-split">
+            <div class="split-pane" data-mood="${esc(L.theme || "amber")}">
+              <div class="split-label">${esc(L.label || "BEFORE")}</div>
+              <pre class="split-code"><code>${esc(L.code || "")}</code></pre>
+            </div>
+            <div class="split-pane" data-mood="${esc(R.theme || "cobalt")}">
+              <div class="split-label">${esc(R.label || "AFTER")}</div>
+              <pre class="split-code"><code>${esc(R.code || "")}</code></pre>
+            </div>
+          </div>
+        </div>`;
+    } else if (sc.type === "code-step") {
+      const lines = sc.lines || [];
+      const markFor = (st) => st === "check" ? "✓" : st === "add" ? "+" : st === "remove" ? "−" : st === "focus" ? "▸" : "";
+      const rows = lines.map((ln, li) => {
+        const st = ln.state || "normal";
+        const markDelay = st === "check" ? li * 110 : 0;
+        return `<div class="cl" data-state="${esc(st)}"><span class="cl-mark" style="animation-delay:${markDelay}ms">${markFor(st)}</span><span class="cl-text">${esc(ln.text)}</span>${ln.note ? `<span class="cl-note">${esc(ln.note)}</span>` : ""}</div>`;
+      }).join("");
+      html = `
+        <div class="sc-cols scene-enter">
+          <div class="code-box">
+            <div class="code-head"><span>${esc(sc.codeTitle || sc.fileRef || sc.stepLabel)}</span><span>${lines.length} lines</span></div>
+            <div class="code-lines">${rows}</div>
+          </div>
+          <div class="sc-aside">
+            <h2>${esc(sc.headline)}</h2>
+            ${sc.fileRef ? `<span class="sc-fileref">${esc(sc.fileRef)}</span>` : ""}
+            <p>${esc(sc.summary)}</p>
+            ${(sc.tags && sc.tags.length) ? `<div class="sc-tags">${sc.tags.map((t) => `<span class="sc-tag">${esc(t)}</span>`).join("")}</div>` : ""}
+          </div>
+        </div>`;
+    } else if (sc.type === "diagram") {
+      html = renderDiagram(sc);
+    } else if (sc.type === "decision") {
+      const opts = (sc.options || []).map((op) => {
+        const chosen = op.verdict === "chosen";
+        const pros = (op.pros || []).map((x) => `<li class="pro">${esc(x)}</li>`).join("");
+        const cons = (op.cons || []).map((x) => `<li class="con">${esc(x)}</li>`).join("");
+        return `
+          <div class="dec-opt ${chosen ? "chosen" : "rejected"}">
+            <span class="dec-verdict">${chosen ? "채택됨 · Chosen" : "기각됨 · Rejected"}</span>
+            <h3>${esc(op.name)}</h3>
+            <ul class="dec-list">${pros}${cons}</ul>
+          </div>`;
+      }).join("");
+      html = `
+        <div class="sc-dec scene-enter">
+          <div class="sc-dec-head">
+            <h2>${esc(sc.headline)}</h2>
+            ${sc.fileRef ? `<span class="sc-fileref">${esc(sc.fileRef)}</span>` : ""}
+            <p>${esc(sc.summary)}</p>
+          </div>
+          <div class="dec-grid">${opts}</div>
+        </div>`;
+    } else if (sc.type === "custom-svg") {
+      html = `
+        <div class="sc-cols scene-enter">
+          <div class="custom-svg-box">${sc.svg || ""}</div>
+          <div class="sc-aside">
+            <h2>${esc(sc.headline)}</h2>
+            ${sc.fileRef ? `<span class="sc-fileref">${esc(sc.fileRef)}</span>` : ""}
+            <p>${esc(sc.summary)}</p>
+            ${(sc.tags && sc.tags.length) ? `<div class="sc-tags">${sc.tags.map((t) => `<span class="sc-tag">${esc(t)}</span>`).join("")}</div>` : ""}
+          </div>
+        </div>`;
+    }
+
+    bodyEl.innerHTML = html;
+
+    // Bind diagram node interactivity
+    if (sc.type === "diagram") {
+      const tip = document.getElementById("diag-tip");
+      const map = Object.fromEntries((sc.nodes || []).map((n) => [n.id, n]));
+      bodyEl.querySelectorAll(".diag-node").forEach((el) => {
+        const show = () => {
+          bodyEl.querySelectorAll(".diag-node").forEach((x) => x.classList.remove("active"));
+          el.classList.add("active");
+          const n = map[el.getAttribute("data-nid")];
+          if (n && tip) tip.innerHTML = `<b>${esc(n.label)}</b> <span>${esc(n.note || n.kind || "")}</span>`;
+        };
+        el.addEventListener("click", show);
+        el.addEventListener("mouseenter", show);
+      });
+    }
+
+    // Keep active timeline segment centered horizontally on mobile without scrolling the page
+    const activeSeg = segBtns[idx];
+    if (activeSeg && tlEl.scrollWidth > tlEl.clientWidth) {
+      const targetLeft = activeSeg.offsetLeft - (tlEl.clientWidth - activeSeg.offsetWidth) / 2;
+      tlEl.scrollTo({ left: Math.max(0, targetLeft), behavior: "smooth" });
+    }
+
+    // Update companion detail panel
+    document.getElementById("detail-title").textContent = `${idx + 1}. ${sc.headline}`;
+    const fEl = document.getElementById("detail-file");
+    if (sc.fileRef) { fEl.textContent = sc.fileRef; fEl.style.display = "inline-block"; }
+    else { fEl.style.display = "none"; }
+    document.getElementById("detail-text").textContent = sc.detail || sc.summary || "";
+    idxEl.textContent = `${idx + 1} / ${scenes.length}`;
+  }
+
+  function updateBars() {
+    let before = 0;
+    scenes.forEach((s, i) => {
+      const dur = Number(s.durationSec) || 3.5;
+      segBtns[i].classList.toggle("active", i === idx);
+      segBtns[i].classList.toggle("done", i < idx);
+      if (i < idx) {
+        segFills[i].style.width = "100%";
+        before += dur;
+      } else if (i === idx) {
+        const pct = Math.min(100, (elapsed / dur) * 100);
+        segFills[i].style.width = `${pct.toFixed(1)}%`;
+      } else {
+        segFills[i].style.width = "0%";
+      }
+    });
+    timeEl.textContent = `${fmt(before + elapsed)} / ${fmt(totalSec)}`;
+  }
+
+  function goTo(newIdx, keepPlaying) {
+    idx = (newIdx + scenes.length) % scenes.length;
+    elapsed = 0;
+    lastTs = null;
+    if (keepPlaying === false) setPlaying(false);
+    renderScene(scenes[idx]);
+    updateBars();
+  }
+
+  function setPlaying(p) {
+    playing = p;
+    lastTs = null;
+    btnPlay.textContent = playing ? "⏸ 일시정지" : "▶ 재생";
+  }
+
+  function tick(ts) {
+    if (playing && scenes.length > 0) {
+      if (lastTs !== null) {
+        const dt = Math.min(0.1, (ts - lastTs) / 1000) * speed;
+        elapsed += dt;
+        const dur = Number(scenes[idx].durationSec) || 3.5;
+        if (elapsed >= dur) {
+          if (idx + 1 < scenes.length) {
+            idx += 1; elapsed = 0; renderScene(scenes[idx]);
+          } else if (loop) {
+            idx = 0; elapsed = 0; renderScene(scenes[idx]);
+          } else {
+            elapsed = dur; setPlaying(false);
+          }
+        }
+        updateBars();
+      }
+      lastTs = ts;
+    }
+    requestAnimationFrame(tick);
+  }
+
+  // Controls bindings
+  btnPlay.addEventListener("click", () => {
+    const dur = Number(scenes[idx]?.durationSec) || 3.5;
+    if (!playing && idx === scenes.length - 1 && elapsed >= dur) goTo(0, true);
+    setPlaying(!playing);
+  });
+  document.getElementById("btn-prev").addEventListener("click", () => goTo(idx - 1));
+  document.getElementById("btn-next").addEventListener("click", () => goTo(idx + 1));
+  btnSpeed.addEventListener("click", () => {
+    speedIdx = (speedIdx + 1) % speeds.length;
+    speed = speeds[speedIdx];
+    btnSpeed.textContent = `${speed}x`;
+  });
+  btnLoop.addEventListener("click", () => {
+    loop = !loop;
+    btnLoop.setAttribute("aria-pressed", String(loop));
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (["INPUT","TEXTAREA"].includes(document.activeElement?.tagName)) return;
+    if (e.code === "Space") { e.preventDefault(); btnPlay.click(); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); goTo(idx + 1); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); goTo(idx - 1); }
+    else if (/^[1-9]$/.test(e.key)) {
+      const n = Number(e.key) - 1;
+      if (n < scenes.length) goTo(n);
+    }
+  });
+
+  // Render decisions
+  const decs = DATA.decisions || [];
+  const decPanel = document.getElementById("decisions-panel");
+  if (!decs.length) {
+    decPanel.style.display = "none";
+  } else {
+    document.getElementById("decisions-count").textContent = `${decs.length}건`;
+    document.getElementById("decisions-list").innerHTML = decs.map((d) => `
+      <div class="dec-card">
+        <h3><span>${esc(d.title)}</span>${d.fileRef ? `<span class="file-chip">${esc(d.fileRef)}</span>` : ""}</h3>
+        <div class="dec-row"><b>선택:</b> ${esc(d.chosen)}</div>
+        ${d.alternative ? `<div class="dec-row"><b>대안:</b> ${esc(d.alternative)}</div>` : ""}
+        <div class="dec-row"><b>이유:</b> ${esc(d.why)}</div>
+        ${d.tradeoff ? `<div class="dec-row"><b>트레이드오프:</b> ${esc(d.tradeoff)}</div>` : ""}
+      </div>`).join("");
+  }
+
+  // Render checkpoints with safe localStorage persistence
+  const cps = DATA.checkpoints || [];
+  const cpPanel = document.getElementById("checkpoints-panel");
+  const cpStoreKey = "ve-cp-" + (DATA.title || "default").slice(0, 48);
+  let checkedMap = {};
+  try { checkedMap = JSON.parse(safeGet(cpStoreKey) || "{}"); } catch {}
+  const sevLabel = { high:"핵심 확인", medium:"주의", low:"참고" };
+
+  function updateCpProgress() {
+    const done = cps.filter((c, i) => checkedMap[c.id || `cp-${i}`]).length;
+    document.getElementById("cp-progress").textContent = `${done} / ${cps.length} 확인됨`;
+  }
+  if (!cps.length) {
+    cpPanel.style.display = "none";
+  } else {
+    const list = document.getElementById("checkpoints-list");
+    list.innerHTML = "";
+    cps.forEach((c, i) => {
+      const cid = c.id || `cp-${i}`;
+      const label = document.createElement("label");
+      label.className = "cp-item" + (checkedMap[cid] ? " checked" : "");
+      const sev = c.severity || "medium";
+      label.innerHTML = `
+        <input type="checkbox" ${checkedMap[cid] ? "checked" : ""}>
+        <div>
+          <div class="cp-title">
+            <span class="sev sev-${esc(sev)}">${esc(sevLabel[sev] || sev)}</span>
+            <span>${esc(c.title)}</span>
+            ${c.fileRef ? `<span class="file-chip">${esc(c.fileRef)}</span>` : ""}
+          </div>
+          <div class="cp-desc">${esc(c.detail)}</div>
+        </div>`;
+      label.querySelector("input").addEventListener("change", (ev) => {
+        checkedMap[cid] = ev.target.checked;
+        label.classList.toggle("checked", ev.target.checked);
+        safeSet(cpStoreKey, JSON.stringify(checkedMap));
+        updateCpProgress();
+      });
+      list.appendChild(label);
+    });
+    updateCpProgress();
+  }
+  if (!decs.length && !cps.length) document.getElementById("review-grid").style.display = "none";
+  else if (!decs.length || !cps.length) document.getElementById("review-grid").style.gridTemplateColumns = "1fr";
+
+  // Render follow-up prompts (click-to-copy)
+  const fqs = DATA.followups || [];
+  const fqPanel = document.getElementById("followups-panel");
+  if (!fqs.length) {
+    fqPanel.style.display = "none";
+  } else {
+    const list = document.getElementById("followups-list");
+    list.innerHTML = "";
+    fqs.forEach((q) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "fq-btn";
+      btn.innerHTML = `<span>${esc(q)}</span><span class="copy-tag">복사</span>`;
+      btn.addEventListener("click", async () => {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(q);
+          } else {
+            const ta = document.createElement("textarea");
+            ta.value = q; ta.style.position = "fixed"; ta.style.opacity = "0";
+            document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
+          }
+        } catch {}
+        const tag = btn.querySelector(".copy-tag");
+        tag.textContent = "복사됨 ✓";
+        setTimeout(() => { tag.textContent = "복사"; }, 1400);
+      });
+      list.appendChild(btn);
+    });
+  }
+
+  // Boot
+  if (scenes.length > 0) {
+    setPlaying(playing);
+    renderScene(scenes[idx]);
+    updateBars();
+    requestAnimationFrame(tick);
+  }
+})();
+</script>
+</body>
+</html>
