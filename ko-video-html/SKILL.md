@@ -27,14 +27,23 @@ PROCEDURE ko_video_html(URL_OR_SOURCE):
     # 스크립트는 항상 $SKILL/scripts/... 로 호출
 
     # ── 1. 메타·썸네일·원문 전사 확보 ─────────────────────
+    IF source is Podcast platform URL (Apple Podcasts / Spotify 등):
+        iTunes Lookup API 또는 RSS 피드·쇼노트에서 에피소드 메타, audio_url,
+        공식 YouTube 미러 URL, 공식 웹 전사본 링크를 먼저 탐색
+        IF 동일 길이의 공식 YouTube 영상 존재:
+            source ← 공식 YouTube URL  # 아래 YouTube 분기로 진행 (인라인 영상·자막 타임라인 확보)
+
     IF source is YouTube URL:
         python3 $SKILL/scripts/fetch.py youtube "$URL" --out "$WORK"
             # 생성: source_meta.json, source_en.json, thumb.jpg (≤800px JPEG)
-        CHECK source_meta.json → transcript_url_hints
+        CHECK source_meta.json → transcript_url_hints (및 팟캐스트 쇼노트 링크)
         IF 공식 웹 전사본 링크 존재 (예: developing.dev, lexfridman.com, dwarkesh.com, Substack):
             공식 전사 페이지 수집 → 텍스트/마크다운 저장
-            python3 $SKILL/scripts/fetch.py import-sub official.txt
-                --meta source_meta.json --out source_en.json
+            IF 공식 전사본에 문단별 타임스탬프가 없고 cap.*.json3 존재:
+                공식 전사본 문단·화자를 YouTube 자막 타임라인에 1:1 정렬 (생략된 스폰서 구간도 검출)
+            ELSE:
+                python3 $SKILL/scripts/fetch.py import-sub official.txt
+                    --meta source_meta.json --out source_en.json
             # why: 공식 전사본은 화자 분리·고유명사·구두점이 유튜브 자동 자막보다 훨씬 정확하다
     ELSE (Podcast RSS / 오디오 URL / 외부 에피소드):
         python3 $SKILL/scripts/fetch.py podcast --out "$WORK"
@@ -42,8 +51,21 @@ PROCEDURE ko_video_html(URL_OR_SOURCE):
             [--source-url "$URL"] [--thumb-url "$IMG"] [--platform "$NAME"]
             [--transcript "$FILE"]
             # 생성: source_meta.json, source_en.json, thumb.jpg (없으면 빌드 시 SVG 커버 자동 생성)
+        IF 전사 텍스트가 아직 없음 AND 공식 웹 전사본 링크 존재:
+            공식 전사 페이지 수집 → import-sub 실행
         IF 전사 텍스트가 아직 없음 AND audio_url 존재:
-            로컬 음성 전사 도구(whisper 등)로 .srt/.vtt 생성 후 import-sub 실행
+            # 3단계 OS 무관 STT 폴백 (로컬 설치 강요 금지)
+            IF 로컬 STT가 이미 설치됨 (whisper / faster-whisper / whisper.cpp / mlx-whisper):
+                로컬 STT로 .srt/.vtt 생성 → import-sub 실행
+                # why: 음향 정렬 기반이라 초 단위 타임스탬프가 정확하고 긴 오디오 누락 위험이 적다
+            ELSE IF 현재 에이전트가 네이티브 오디오 읽기 지원 (예: Antigravity/Gemini read_file AudioOptions):
+                오디오 파일 다운로드 → 5분 단위 구간(StartTime/EndTime)으로 병렬 전사
+                    → 타임스탬프 텍스트/.srt 병합 → import-sub 실행
+                # why: Windows·Linux 등 whisper 미설치 환경에서도 무설치 동작; 5분 분할로 타임스탬프 밀림·축약 방지
+            ELSE IF 오디오 지원 모델로 위임 가능 (예: 오디오 미지원 모델에서 delegate_task로 Gemini 호출):
+                오디오 지원 모델에 5분 단위 청크 전사만 위임 → import-sub 실행
+            ELSE:
+                사용자에게 전사본 파일 제공 또는 로컬 STT·오디오 지원 모델 사용을 안내하고 중단
 
     INSPECT source_meta.json & source_en.json:
         - speakers 키를 실제 화자로 정리 (ko, en, role: "primary" | "secondary")
