@@ -19,7 +19,7 @@
 - **공유 줄 상자**: `.seg-content`는 `line-height: calc(var(--reading-size) * 1.78)`을 계산 길이로 상속해 영한 대조 시 한국어와 원문 줄 높이가 어긋나지 않는다.
 - **대조 비율**: 영한 대조는 `1.08fr 1fr`, 열 간격 `2.25rem` (`36px`), 중앙 세로 괘선 없음. `1280px` 이하에서는 1열 적층(`row-gap: 8px`).
 - **단독 행장**: 한국어 / 원문 단독 모드는 `.transcript-inner`를 `620px`로 제한한다.
-- **타임스탬프 열**: `--seg-ts-col: calc(var(--reading-size) * 3.8)`, 산스 `tabular-nums`, 본문 글자 크기와 연동해 어떤 배율에서도 한 줄로 유지된다.
+- **타임스탬프·책갈피 열**: `--seg-ts-col: calc(var(--reading-size) * 5.2)`, 타임스탬프 왼쪽에 1.5px 스트로크 인라인 SVG 책갈피 버튼(`.seg-bm`, 미저장=외곽선 / 저장=채움 테라코타) 배치. `localStorage`에 문서별로 저장하며, 상단바 책갈피 필터 버튼(`#bookmark-filter`)으로 저장된 구간만 모아 볼 수 있다. 타임스탬프는 산스 `tabular-nums`로 어떤 배율에서도 한 줄로 유지된다.
 - **폰트**: 외부 CDN·base64 임베드 0바이트. 로컬 `Pretendard Variable`, `Pretendard`, `Apple SD Gothic Neo`, `Noto Sans KR`, `Malgun Gothic` 순으로 폴백한다.
 - `word-break: keep-all`을 본문과 제목에 적용한다.
 

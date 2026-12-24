@@ -295,9 +295,18 @@ def main() -> None:
                     s_ts = (seg.get("ts") or fmt_time(s_sec)).strip()
 
                 if s_ts:
+                    bm_aria = f"{s_ts} 책갈피 추가"
                     meta_btn = f'<button type="button" class="seg-ts play-at" data-sec="{s_sec}" data-ts="{esc(s_ts)}">{esc(s_ts)}</button>'
                 else:
+                    bm_aria = "책갈피 추가"
                     meta_btn = '<span class="seg-ts-empty" aria-hidden="true">·</span>'
+                bm_btn = (
+                    f'<button type="button" class="seg-bm" tabindex="-1" aria-pressed="false" '
+                    f'aria-label="{esc(bm_aria)}" title="책갈피">'
+                    '<svg viewBox="0 0 16 16" aria-hidden="true">'
+                    '<path d="M4 2.5h8a.5.5 0 0 1 .5.5v10.5L8 10.6 3.5 13.5V3a.5.5 0 0 1 .5-.5z"/>'
+                    '</svg></button>'
+                )
 
                 ko_text = (seg.get("ko") or "").strip()
                 en_text = (seg.get("en") or "").strip()
@@ -305,7 +314,7 @@ def main() -> None:
 
                 seg_blocks.append(
                     f'        <div class="segment" id="seg-{seg_global_idx}" data-sec="{s_sec}">\n'
-                    f'          <div class="seg-meta">{meta_btn}</div>\n'
+                    f'          <div class="seg-meta">{bm_btn}{meta_btn}</div>\n'
                     f'          <div class="seg-content">\n'
                     f'            <p class="seg-ko" lang="ko">{esc(ko_text)}</p>\n'
                     f'            <p class="seg-en" lang="{esc(source_lang)}">{esc(en_text)}</p>\n'

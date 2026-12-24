@@ -87,7 +87,8 @@
       --reading-size: 0.96875rem;
       --body-line: calc(var(--reading-size) * 1.78);
       --ts-size: calc(var(--reading-size) * 0.72);
-      --seg-ts-col: calc(var(--reading-size) * 3.8);
+      --bm-size: calc(var(--reading-size) * 1.05);
+      --seg-ts-col: calc(var(--reading-size) * 5.2);
       --seg-gap: 10px;
       --seg-ts-indent: calc(var(--seg-ts-col) + var(--seg-gap));
     }
@@ -316,14 +317,29 @@
     .icon-btn:hover { background: var(--surface-muted); color: var(--text); }
     .icon-btn:disabled { opacity: 0.35; cursor: default; pointer-events: none; }
 
-    #sync-toggle { padding: 0 9px; font-weight: 500; color: var(--text-muted); }
-    #sync-toggle:hover { background: var(--surface-muted); color: var(--text); }
+    #sync-toggle,
+    #bookmark-filter { padding: 0 9px; font-weight: 500; color: var(--text-muted); gap: 5px; }
+    #sync-toggle:hover,
+    #bookmark-filter:hover { background: var(--surface-muted); color: var(--text); }
     #sync-toggle.active,
-    #sync-toggle[aria-pressed="true"] {
+    #sync-toggle[aria-pressed="true"],
+    #bookmark-filter.active,
+    #bookmark-filter[aria-pressed="true"] {
       color: var(--text);
       background: var(--surface-elevated);
       box-shadow: inset 0 0 0 1px var(--border-strong);
     }
+    #bookmark-filter.has-bookmarks .bm-filter-ico { color: var(--accent); }
+    #bookmark-filter[aria-pressed="true"] .bm-filter-ico { fill: var(--accent); stroke: var(--accent); }
+    .bm-filter-ico { flex-shrink: 0; display: block; }
+    .bm-filter-count {
+      font-size: 0.72rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-secondary);
+    }
+    .bm-filter-count[hidden] { display: none; }
+    #bookmark-filter[aria-pressed="true"] .bm-filter-count { color: var(--accent); }
 
     .sync-ico { display: none; }
     #theme-toggle { width: 30px; min-width: 30px; padding: 0; }
@@ -778,6 +794,50 @@
       border-radius: 0 6px 6px 0;
     }
 
+    .seg-meta {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      min-height: var(--body-line);
+    }
+
+    .seg-bm {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      width: calc(var(--bm-size) + 6px);
+      height: calc(var(--bm-size) + 6px);
+      padding: 0;
+      margin: 0 0 0 -3px;
+      border: none;
+      border-radius: var(--radius-chip);
+      background: transparent;
+      color: var(--text-muted);
+      opacity: 0.36;
+      cursor: pointer;
+      transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+    }
+    .seg-bm svg {
+      width: var(--bm-size);
+      height: var(--bm-size);
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.5;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      display: block;
+    }
+    .segment:hover .seg-bm:not([aria-pressed="true"]),
+    .seg-bm:not([aria-pressed="true"]):focus-visible { opacity: 0.85; color: var(--text-secondary); }
+    @media (hover: hover) {
+      .seg-bm:not([aria-pressed="true"]):hover { opacity: 1; color: var(--text); background: var(--surface-muted); }
+      .seg-bm[aria-pressed="true"]:hover { background: var(--surface-muted); color: var(--accent); }
+    }
+    .seg-bm[aria-pressed="true"] { opacity: 1; color: var(--accent); }
+    .seg-bm[aria-pressed="true"] svg { fill: currentColor; }
+
     .seg-ts {
       border: none;
       font-family: var(--font-sans);
@@ -789,9 +849,10 @@
       color: var(--text-muted);
       background: transparent;
       padding: 3px 0;
-      margin-top: 2px;
+      margin-top: 0;
       cursor: pointer;
-      width: 100%;
+      flex: 1;
+      min-width: 0;
       text-align: left;
     }
     .segment:hover .seg-ts { color: var(--text); }
@@ -971,8 +1032,8 @@
       .transcript-scroll { overflow-y: visible; padding: 24px 28px 64px; }
       .segment { grid-template-columns: minmax(0, 1fr); row-gap: 0.25rem; }
       .turn-speaker { padding-left: 0; }
-      .seg-meta { justify-self: start; }
-      .seg-ts { width: auto; display: inline-block; margin-top: 0; }
+      .seg-meta { justify-self: start; min-height: 0; gap: 4px; }
+      .seg-ts { width: auto; flex: 0 0 auto; display: inline-block; margin-top: 0; }
       .transcript-inner,
       [data-mode="ko"] .transcript-inner,
       [data-mode="en"] .transcript-inner { max-width: 100%; }
@@ -989,13 +1050,14 @@
     @media (max-width: 640px) {
       .topbar-left, .toolbar-sep { display: none; }
       .topbar { justify-content: flex-start; }
-      .controls { width: 100%; gap: 8px; }
+      .controls { width: 100%; gap: 4px; }
       .mode-group { flex: 1 1 100%; flex-wrap: wrap; height: auto; min-height: 30px; }
       .mode-btn { flex: 1 1 auto; }
-      .search-wrap { flex: 1 1 140px; min-width: 0; }
+      .search-wrap { flex: 1 1 90px; min-width: 0; }
       #search-input { width: 100%; min-width: 0; }
       .sync-ico { display: block; }
-      .sync-label {
+      .sync-label,
+      .bm-filter-label {
         position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
         overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
       }
@@ -1043,8 +1105,27 @@
       #search-count { min-width: 3em; }
       #theme-toggle { width: var(--touch-target); }
       .toc-link { padding: 10px 12px; align-items: center; }
-      .seg-meta { display: flex; align-items: flex-start; min-height: var(--touch-target); }
-      .seg-ts { min-width: var(--touch-target); min-height: var(--touch-target); margin-top: 0; }
+      .seg-meta { display: flex; align-items: center; min-height: 28px; gap: 4px; }
+      .seg-bm {
+        width: calc(var(--bm-size) + 8px);
+        height: calc(var(--bm-size) + 8px);
+        min-width: 0;
+        min-height: 0;
+        margin-left: -4px;
+        opacity: 0.58;
+      }
+      .seg-bm::after {
+        content: "";
+        position: absolute;
+        inset: -9px -2px -9px -9px;
+      }
+      .seg-bm[aria-pressed="true"] { opacity: 1; }
+      .seg-ts { position: relative; min-width: 0; min-height: 28px; padding: 3px 2px; margin-top: 0; flex: 0 0 auto; }
+      .seg-ts::after {
+        content: "";
+        position: absolute;
+        inset: -8px -6px -8px -2px;
+      }
       .seg-ts-empty { min-height: 0; }
     }
 
@@ -1059,8 +1140,11 @@
       #search-input { height: 38px; min-height: 38px; }
       #search-clear, .search-nav button { min-height: 38px; }
       .icon-btn, .mode-btn { min-height: 38px; }
-      #sync-toggle, #theme-toggle { width: 38px; min-width: 38px; height: 38px; min-height: 38px; padding: 0; box-shadow: none; background: transparent; border: 1px solid transparent; }
-      #sync-toggle[aria-pressed="true"], #sync-toggle.active { background: var(--surface-muted); border-color: var(--border); color: var(--text); box-shadow: none; }
+      #font-dec, #font-inc { width: 34px; min-width: 34px; height: 38px; min-height: 38px; padding: 0; }
+      #sync-toggle, #theme-toggle { width: 34px; min-width: 34px; height: 38px; min-height: 38px; padding: 0; box-shadow: none; background: transparent; border: 1px solid transparent; }
+      #bookmark-filter { min-width: 34px; height: 38px; min-height: 38px; padding: 0 6px; gap: 3px; box-shadow: none; background: transparent; border: 1px solid transparent; }
+      #sync-toggle[aria-pressed="true"], #sync-toggle.active,
+      #bookmark-filter[aria-pressed="true"], #bookmark-filter.active { background: var(--surface-muted); border-color: var(--border); color: var(--text); box-shadow: none; }
       .hero-compact h1 { font-size: 1.48rem; line-height: 1.28; margin-bottom: 10px; }
       .hero-compact { padding-bottom: 20px; margin-bottom: 26px; }
     }
@@ -1116,6 +1200,8 @@
       .segment, .turn-speaker { break-inside: avoid; }
       .chapter-header, .chapter h2 { break-after: avoid; }
       .segment.is-playing, .segment.is-selected { background: transparent !important; box-shadow: none !important; }
+      .seg-bm[aria-pressed="false"] { visibility: hidden !important; }
+      .seg-bm[aria-pressed="true"] { opacity: 1 !important; color: var(--accent) !important; }
       mark {
         background: transparent !important;
         box-shadow: inset 0 -1.5px 0 var(--mark-line) !important;
@@ -1156,6 +1242,7 @@
         </div>
 
         <span class="toolbar-sep" aria-hidden="true"></span>
+        <button type="button" class="icon-btn" id="bookmark-filter" title="책갈피만 보기" aria-label="책갈피만 보기" aria-pressed="false"><svg class="bm-filter-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.5h8a.5.5 0 0 1 .5.5v10.5L8 10.6 3.5 13.5V3a.5.5 0 0 1 .5-.5z"/></svg><span class="bm-filter-label" id="bookmark-filter-label">책갈피</span><span class="bm-filter-count" id="bookmark-filter-count" hidden></span></button>
         <button type="button" class="icon-btn active" id="sync-toggle" title="재생 위치에 맞춰 전사 자동 추적" aria-pressed="true"{{SYNC_HIDDEN_ATTR}}><svg class="sync-ico" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5V4M8 12v2.5M1.5 8H4M12 8h2.5"/></svg><span class="sync-label" id="sync-label">자동추적</span></button>
         <button type="button" class="icon-btn" id="font-dec" aria-label="본문 글자 크기 줄이기" title="글자 작게">A-</button>
         <button type="button" class="icon-btn" id="font-inc" aria-label="본문 글자 크기 늘리기" title="글자 크게">A+</button>
@@ -1245,6 +1332,9 @@
     const $ = (id) => document.getElementById(id);
     const modeBtns = document.querySelectorAll("[data-set-mode]");
     const themeBtn = $("theme-toggle");
+    const bookmarkFilterBtn = $("bookmark-filter");
+    const bookmarkFilterLabel = $("bookmark-filter-label");
+    const bookmarkFilterCount = $("bookmark-filter-count");
     const syncBtn = $("sync-toggle");
     const fontInc = $("font-inc");
     const fontDec = $("font-dec");
@@ -1295,6 +1385,20 @@
         searchPlaceholder: "검색", searchLabel: "본문 검색", searchClear: "검색 초기화",
         searchPrev: "이전 검색 결과", searchNext: "다음 검색 결과",
         emptyMsg: "검색어와 일치하는 내용이 없습니다.", emptyReset: "검색 초기화",
+        emptyBookmarksMsg: "저장된 책갈피가 없습니다.", emptyBookmarksReset: "전체 보기",
+        emptyBookmarkSearchMsg: "책갈피 중 검색어와 일치하는 내용이 없습니다.", emptyBookmarkSearchReset: "필터 초기화",
+        bookmarkLabel: "책갈피",
+        bookmarkFilterTitle: "책갈피만 보기",
+        bookmarkFilterAria: (n, on) => on
+          ? `책갈피만 보기 해제 (${n}개)`
+          : (n > 0 ? `책갈피만 보기 (${n}개)` : "책갈피만 보기"),
+        bookmarkAdd: (ts) => ts ? `${ts} 책갈피 추가` : "책갈피 추가",
+        bookmarkRemove: (ts) => ts ? `${ts} 책갈피 해제` : "책갈피 해제",
+        bookmarkTitle: "책갈피",
+        bookmarkAdded: (ts) => ts ? `${ts} 지점을 책갈피에 저장했습니다` : "책갈피에 저장했습니다",
+        bookmarkRemoved: (ts) => ts ? `${ts} 지점의 책갈피를 해제했습니다` : "책갈피를 해제했습니다",
+        bookmarkFilterOn: (n) => `책갈피만 보기 (${n}개)`,
+        bookmarkFilterOff: "전체 전사 보기",
         sync: "자동추적", syncTitle: "재생 위치에 맞춰 전사 자동 추적",
         fontDec: "본문 글자 크기 줄이기", fontDecTitle: "글자 작게",
         fontInc: "본문 글자 크기 늘리기", fontIncTitle: "글자 크게",
@@ -1330,6 +1434,20 @@
         searchPlaceholder: "Search", searchLabel: "Search transcript", searchClear: "Clear search",
         searchPrev: "Previous match", searchNext: "Next match",
         emptyMsg: "No results match your search.", emptyReset: "Clear search",
+        emptyBookmarksMsg: "No bookmarked passages yet.", emptyBookmarksReset: "Show all",
+        emptyBookmarkSearchMsg: "No bookmarked passages match your search.", emptyBookmarkSearchReset: "Reset filters",
+        bookmarkLabel: "Bookmarks",
+        bookmarkFilterTitle: "Show bookmarked passages only",
+        bookmarkFilterAria: (n, on) => on
+          ? `Exit bookmarks filter (${n})`
+          : (n > 0 ? `Show bookmarked passages only (${n})` : "Show bookmarked passages only"),
+        bookmarkAdd: (ts) => ts ? `Add bookmark at ${ts}` : "Add bookmark",
+        bookmarkRemove: (ts) => ts ? `Remove bookmark at ${ts}` : "Remove bookmark",
+        bookmarkTitle: "Bookmark",
+        bookmarkAdded: (ts) => ts ? `Bookmarked ${ts}` : "Bookmarked",
+        bookmarkRemoved: (ts) => ts ? `Removed bookmark at ${ts}` : "Removed bookmark",
+        bookmarkFilterOn: (n) => `Showing ${n} bookmarked passages`,
+        bookmarkFilterOff: "Showing full transcript",
         sync: "Auto-follow", syncTitle: "Follow playback position in transcript",
         fontDec: "Decrease transcript text size", fontDecTitle: "Decrease text size",
         fontInc: "Increase transcript text size", fontIncTitle: "Increase text size",
@@ -1366,6 +1484,7 @@
     const chapters = Array.from(document.querySelectorAll(".chapter"));
     const tocLinks = new Map(Array.from(document.querySelectorAll(".toc-link")).map(a => [a.dataset.ch, a]));
     const tsButtons = Array.from(document.querySelectorAll(".seg-ts.play-at"));
+    const bmButtons = Array.from(document.querySelectorAll(".seg-bm"));
     const metaLabels = Array.from(document.querySelectorAll(".meta-label[data-ko][data-en]"));
 
     const motionMQ = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -1445,6 +1564,8 @@
       searchNext.title = t("searchNext") + " (Enter)";
       $("empty-msg").textContent = t("emptyMsg");
       $("empty-reset-btn").textContent = t("emptyReset");
+      if (bookmarkFilterLabel) bookmarkFilterLabel.textContent = t("bookmarkLabel");
+      if (bookmarkFilterBtn) bookmarkFilterBtn.title = t("bookmarkFilterTitle");
       $("sync-label").textContent = t("sync");
       syncBtn.title = t("syncTitle");
       fontDec.setAttribute("aria-label", t("fontDec")); fontDec.title = t("fontDecTitle");
@@ -1462,13 +1583,17 @@
       if (audioEl) audioEl.setAttribute("aria-label", t("audioLabel"));
       metaLabels.forEach(el => { el.textContent = el.dataset[uiLang] || el.dataset.ko; });
       tsButtons.forEach(b => b.setAttribute("aria-label", t("jumpTo", b.dataset.ts)));
+      syncBookmarkLabels();
       if (lastActiveSeg && lastActiveSeg.classList.contains("is-playing")) {
         const st = lastActiveSeg.querySelector(".seg-state");
         if (st) st.textContent = t("nowPlaying");
       }
       applyPlayLabels();
       renderChName();
-      if (searchReady) renderSearchStatus();
+      if (searchReady) {
+        updateEmptyStateCopy();
+        renderSearchStatus();
+      }
     }
 
     function setMode(mode) {
@@ -1545,7 +1670,7 @@
       return false;
     }
     function playingOwnsToc() {
-      return autoSync && isPlayerCurrentlyPlaying() && !searchInput.value.trim();
+      return autoSync && isPlayerCurrentlyPlaying() && !searchInput.value.trim() && !bookmarkOnly;
     }
     syncBtn.addEventListener("click", () => {
       autoSync = !autoSync;
@@ -1561,7 +1686,7 @@
     });
 
     function isManualScrollCandidate() {
-      return window.innerWidth > 920 && autoSync && isPlayerCurrentlyPlaying() && !searchInput.value.trim();
+      return window.innerWidth > 920 && autoSync && isPlayerCurrentlyPlaying() && !searchInput.value.trim() && !bookmarkOnly;
     }
     function interruptFollow() {
       if (!isManualScrollCandidate()) return;
@@ -1966,6 +2091,11 @@
       });
     }
     transcriptScroll.addEventListener("click", (e) => {
+      const bm = e.target.closest(".seg-bm");
+      if (bm) {
+        toggleBookmark(bm.closest(".segment"));
+        return;
+      }
       const btn = e.target.closest(".seg-ts.play-at");
       if (!btn) return;
       const seg = btn.closest(".segment");
@@ -1977,8 +2107,26 @@
       if (btn) setStop(btn.closest(".chapter"), btn);
     });
     transcriptScroll.addEventListener("keydown", (e) => {
+      const bm = e.target.closest && e.target.closest(".seg-bm");
+      if (bm) {
+        if (e.key === "ArrowRight") {
+          const tsBtn = bm.closest(".seg-meta") && bm.closest(".seg-meta").querySelector(".seg-ts.play-at");
+          if (tsBtn) { e.preventDefault(); tsBtn.focus(); }
+        }
+        return;
+      }
       const btn = e.target.closest && e.target.closest(".seg-ts.play-at");
       if (!btn) return;
+      if (e.key === "ArrowLeft") {
+        const segBm = btn.closest(".seg-meta") && btn.closest(".seg-meta").querySelector(".seg-bm");
+        if (segBm) { e.preventDefault(); segBm.focus(); }
+        return;
+      }
+      if ((e.key === "b" || e.key === "B") && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        toggleBookmark(btn.closest(".segment"));
+        return;
+      }
       const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
       if (!keys.includes(e.key)) return;
       e.preventDefault();
@@ -2135,7 +2283,7 @@
         if (playingOwnsToc() && parentCh.id !== lastTocChId) setActiveToc(parentCh.id);
       }
       if (!changed) return;
-      if (shouldScroll && autoSync && !searchInput.value.trim() && window.innerWidth > 920) {
+      if (shouldScroll && autoSync && !searchInput.value.trim() && !bookmarkOnly && window.innerWidth > 920) {
         const cRect = transcriptScroll.getBoundingClientRect();
         const sRect = activeSeg.getBoundingClientRect();
         const offset = sRect.top - cRect.top;
@@ -2165,7 +2313,83 @@
       }, 500);
     }
 
-    // ---- 9. Search: visible language only, n / N navigation, IME-safe ----------------------------------------
+    // ---- 8b. Bookmarks (local-only, per-transcript localStorage) ----------------------------------------
+    const BOOKMARK_STORAGE_KEY = VIDEO_ID
+      ? `transcript_bookmarks_yt_${VIDEO_ID}`
+      : `transcript_bookmarks_${AUDIO_URL || CONFIG.sourceUrl || (location.pathname + "::" + (CONFIG.titleEn || CONFIG.titleKo))}`;
+    const validSegIds = new Set(allSegments.map(s => s.id));
+    const bookmarkedIds = new Set();
+    let bookmarkOnly = false;
+
+    function loadBookmarks() {
+      try {
+        const raw = localStorage.getItem(BOOKMARK_STORAGE_KEY);
+        if (!raw) return;
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) {
+          arr.forEach(id => { if (typeof id === "string" && validSegIds.has(id)) bookmarkedIds.add(id); });
+        }
+      } catch (e) {}
+    }
+    function saveBookmarks() {
+      try {
+        if (bookmarkedIds.size === 0) localStorage.removeItem(BOOKMARK_STORAGE_KEY);
+        else localStorage.setItem(BOOKMARK_STORAGE_KEY, JSON.stringify(Array.from(bookmarkedIds)));
+      } catch (e) {}
+    }
+    function syncBookmarkButton(seg) {
+      if (!seg) return;
+      const btn = seg.querySelector(".seg-bm");
+      if (!btn) return;
+      const on = bookmarkedIds.has(seg.id);
+      seg.classList.toggle("is-bookmarked", on);
+      btn.setAttribute("aria-pressed", String(on));
+      const ts = segTs(seg);
+      btn.setAttribute("aria-label", on ? t("bookmarkRemove", ts) : t("bookmarkAdd", ts));
+      btn.title = t("bookmarkTitle");
+    }
+    function syncBookmarkFilterUI() {
+      if (!bookmarkFilterBtn) return;
+      const n = bookmarkedIds.size;
+      bookmarkFilterBtn.classList.toggle("active", bookmarkOnly);
+      bookmarkFilterBtn.classList.toggle("has-bookmarks", n > 0);
+      bookmarkFilterBtn.setAttribute("aria-pressed", String(bookmarkOnly));
+      bookmarkFilterBtn.setAttribute("aria-label", t("bookmarkFilterAria", n, bookmarkOnly));
+      if (bookmarkFilterCount) {
+        bookmarkFilterCount.textContent = String(n);
+        bookmarkFilterCount.hidden = n === 0;
+      }
+    }
+    function syncBookmarkLabels() {
+      allSegments.forEach(syncBookmarkButton);
+      syncBookmarkFilterUI();
+    }
+    function toggleBookmark(seg) {
+      if (!seg || !seg.id) return;
+      const ts = segTs(seg);
+      if (bookmarkedIds.has(seg.id)) {
+        bookmarkedIds.delete(seg.id);
+        announce(t("bookmarkRemoved", ts));
+      } else {
+        bookmarkedIds.add(seg.id);
+        announce(t("bookmarkAdded", ts));
+      }
+      saveBookmarks();
+      syncBookmarkButton(seg);
+      syncBookmarkFilterUI();
+      if (bookmarkOnly) runSearch();
+    }
+    if (bookmarkFilterBtn) {
+      bookmarkFilterBtn.addEventListener("click", () => {
+        bookmarkOnly = !bookmarkOnly;
+        syncBookmarkFilterUI();
+        runSearch();
+        announce(bookmarkOnly ? t("bookmarkFilterOn", bookmarkedIds.size) : t("bookmarkFilterOff"));
+      });
+    }
+    loadBookmarks();
+
+    // ---- 9. Search + bookmark filter: visible language only, n / N navigation, IME-safe --------------------
     const origTexts = new Map();
     allSegments.forEach(seg => {
       origTexts.set(seg, {
@@ -2219,8 +2443,23 @@
       return currentMode === "ko" ? ".seg-ko mark" : currentMode === "en" ? ".seg-en mark" : ".seg-ko mark, .seg-en mark";
     }
 
+    function updateEmptyStateCopy() {
+      const q = searchInput.value.trim();
+      if (bookmarkOnly && q) {
+        $("empty-msg").textContent = t("emptyBookmarkSearchMsg");
+        $("empty-reset-btn").textContent = t("emptyBookmarkSearchReset");
+      } else if (bookmarkOnly) {
+        $("empty-msg").textContent = t("emptyBookmarksMsg");
+        $("empty-reset-btn").textContent = t("emptyBookmarksReset");
+      } else {
+        $("empty-msg").textContent = t("emptyMsg");
+        $("empty-reset-btn").textContent = t("emptyReset");
+      }
+    }
+
     function runSearch() {
       const q = searchInput.value.trim();
+      const filtering = !!q || bookmarkOnly;
       const showKo = currentMode !== "en";
       const showEn = currentMode !== "ko";
       const ql = q.toLowerCase();
@@ -2228,15 +2467,17 @@
 
       allSegments.forEach(seg => {
         const o = origTexts.get(seg);
+        const passBm = !bookmarkOnly || bookmarkedIds.has(seg.id);
         if (!q) {
-          seg.classList.remove("hidden");
+          seg.classList.toggle("hidden", !passBm);
           o.koEl.textContent = o.ko;
           o.enEl.textContent = o.en;
+          if (passBm) matchCount++;
           return;
         }
         const hitKo = showKo && o.ko.toLowerCase().includes(ql);
         const hitEn = showEn && o.en.toLowerCase().includes(ql);
-        if (hitKo || hitEn) {
+        if (passBm && (hitKo || hitEn)) {
           seg.classList.remove("hidden");
           o.koEl.innerHTML = showKo ? highlightRaw(o.ko, q) : escapeHtml(o.ko);
           o.enEl.innerHTML = showEn ? highlightRaw(o.en, q) : escapeHtml(o.en);
@@ -2251,7 +2492,7 @@
         turn.classList.toggle("hidden", turn.querySelector(".segment:not(.hidden)") === null);
       });
       document.querySelectorAll(".sponsor-note").forEach(note => {
-        note.classList.toggle("hidden", !!q);
+        note.classList.toggle("hidden", filtering);
       });
       chapters.forEach(ch => {
         ch.classList.toggle("hidden", ch.querySelector(".turn:not(.hidden)") === null);
@@ -2265,12 +2506,13 @@
 
       tocLinks.forEach((link, id) => {
         const ch = document.getElementById(id);
-        const none = !!q && (!ch || ch.querySelector(".segment:not(.hidden)") === null);
+        const none = filtering && (!ch || ch.querySelector(".segment:not(.hidden)") === null);
         link.classList.toggle("search-empty", none);
         if (none) { link.setAttribute("aria-disabled", "true"); link.setAttribute("tabindex", "-1"); }
         else { link.removeAttribute("aria-disabled"); link.removeAttribute("tabindex"); }
       });
-      emptyState.style.display = (q && matchCount === 0) ? "block" : "none";
+      updateEmptyStateCopy();
+      emptyState.style.display = (filtering && matchCount === 0) ? "block" : "none";
       rebuildRoving();
       lastTocChId = null;
       renderCurrent(!!q);
@@ -2289,7 +2531,12 @@
       if (keepFocus) searchInput.focus();
     }
     $("search-clear").addEventListener("click", () => resetSearch(true));
-    $("empty-reset-btn").addEventListener("click", () => resetSearch(true));
+    $("empty-reset-btn").addEventListener("click", () => {
+      const hadQuery = !!searchInput.value.trim();
+      bookmarkOnly = false;
+      syncBookmarkFilterUI();
+      resetSearch(hadQuery);
+    });
     searchPrev.addEventListener("click", () => gotoMatch(-1));
     searchNext.addEventListener("click", () => gotoMatch(1));
 
