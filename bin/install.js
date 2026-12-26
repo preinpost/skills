@@ -396,6 +396,91 @@ function parseArgs(argv) {
   return opts;
 }
 
+// 터미널 표시 폭 계산 (ANSI 코드 제거, 이모지·한글/CJK 전각 문자는 2칸, 결합/변이 선택자는 0칸)
+function displayWidth(str) {
+  const clean = String(str).replace(/\x1b\[[0-9;]*m/g, "");
+  let width = 0;
+  for (const ch of clean) {
+    const cp = ch.codePointAt(0);
+    if (
+      cp === 0x200d ||
+      (cp >= 0xfe00 && cp <= 0xfe0f) ||
+      (cp >= 0x0300 && cp <= 0x036f) ||
+      (cp >= 0x1ab0 && cp <= 0x1aff) ||
+      (cp >= 0x1dc0 && cp <= 0x1dff) ||
+      (cp >= 0x20d0 && cp <= 0x20ff) ||
+      (cp >= 0xfe20 && cp <= 0xfe2f)
+    ) {
+      continue;
+    }
+    if (
+      (cp >= 0x1100 && cp <= 0x115f) ||
+      (cp >= 0x231a && cp <= 0x231b) ||
+      (cp >= 0x23e9 && cp <= 0x23f3) ||
+      (cp >= 0x23f8 && cp <= 0x23fa) ||
+      (cp >= 0x2e80 && cp <= 0x303e) ||
+      (cp >= 0x3041 && cp <= 0x33bf) ||
+      (cp >= 0x3400 && cp <= 0x4dbf) ||
+      (cp >= 0x4e00 && cp <= 0x9fff) ||
+      (cp >= 0xa960 && cp <= 0xa97f) ||
+      (cp >= 0xac00 && cp <= 0xd7a3) ||
+      (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0xfe10 && cp <= 0xfe19) ||
+      (cp >= 0xfe30 && cp <= 0xfe6f) ||
+      (cp >= 0xff01 && cp <= 0xff60) ||
+      (cp >= 0xffe0 && cp <= 0xffe6) ||
+      (cp >= 0x1f300 && cp <= 0x1faff) ||
+      (cp >= 0x20000 && cp <= 0x3fffd)
+    ) {
+      width += 2;
+    } else {
+      width += 1;
+    }
+  }
+  return width;
+}
+
+function formatSkillBadge(state) {
+  if (state === "latest") return "\x1b[32m●\x1b[0m \x1b[2m최신\x1b[0m";
+  if (state === "outdated") return "\x1b[33m↑ 업데이트\x1b[0m";
+  if (state === "modified") return "\x1b[31m! 로컬 수정됨\x1b[0m";
+  return "";
+}
+
+// 설치된 사본들의 상태를 읽기 전용으로 집계한다 (modified > outdated > latest, 사본 없음은 missing).
+function inspectSkillStates(opts, available) {
+  const agents = opts.explicitAgents ? opts.agents : Object.keys(TARGETS);
+  const states = new Map();
+  for (const name of available.keys()) states.set(name, "missing");
+  for (const { base, global } of scopes(opts)) {
+    const registry = loadRegistry(base);
+    for (const dir of targetDirs(base, global, agents)) {
+      if (!fs.existsSync(dir)) continue;
+      for (const [name, skill] of available) {
+        const dest = path.join(dir, name);
+        let stat;
+        try {
+          stat = fs.statSync(dest);
+        } catch {
+          continue;
+        }
+        if (!stat.isDirectory()) continue;
+        let state;
+        try {
+          ({ state } = installSkill(name, skill, dest, { mode: "update", check: true, registry }));
+        } catch {
+          continue;
+        }
+        const prev = states.get(name);
+        if (!prev || prev === "missing" || STATES[state].rank > STATES[prev].rank) {
+          states.set(name, state);
+        }
+      }
+    }
+  }
+  return states;
+}
+
 // Minimal arrow-key picker. multi: space toggles, enter confirms. Resolves to selected indices.
 // pickCursor: multi에서 아무것도 체크하지 않고 enter를 누르면 커서가 있는 항목 하나를 고른다.
 function select(question, items, { multi = false, checked = [], allowEmpty = false, pickCursor = false } = {}) {
@@ -406,14 +491,17 @@ function select(question, items, { multi = false, checked = [], allowEmpty = fal
     let lines = 0;
     let error = "";
     const hint = multi ? "↑↓ 이동 · space 선택 · a 전체 · enter 확인" : "↑↓ 이동 · enter 확인";
+    const hasBadge = items.some((it) => it.badge);
+    const maxLabelWidth = hasBadge ? Math.max(0, ...items.map((it) => displayWidth(it.label))) : 0;
     const render = () => {
       if (lines) out.write(`\x1b[${lines}A\x1b[0J`);
       const rows = [`\x1b[1m? ${question}\x1b[0m \x1b[2m(${hint})\x1b[0m`];
       items.forEach((it, i) => {
         const pointer = i === cur ? "\x1b[36m❯\x1b[0m" : " ";
-        const box = multi ? (on.has(i) ? "\x1b[32m◉\x1b[0m " : "◯ ") : "";
+        const box = multi ? (on.has(i) ? "\x1b[36m◉\x1b[0m " : "◯ ") : "";
         const label = i === cur ? `\x1b[36m${it.label}\x1b[0m` : it.label;
-        rows.push(`${pointer} ${box}${label}${it.hint ? ` \x1b[2m${it.hint}\x1b[0m` : ""}`);
+        const badge = hasBadge && it.badge ? `${" ".repeat(maxLabelWidth - displayWidth(it.label) + 2)}${it.badge}` : "";
+        rows.push(`${pointer} ${box}${label}${badge}${it.hint ? ` \x1b[2m${it.hint}\x1b[0m` : ""}`);
       });
       if (error) rows.push(`\x1b[31m${error}\x1b[0m`);
       out.write(rows.join("\n") + "\n");
@@ -459,13 +547,17 @@ function select(question, items, { multi = false, checked = [], allowEmpty = fal
 
 async function prompt(opts, available) {
   // Public and private skills are picked in separate steps; either step may be left empty.
+  const skillStates = inspectSkillStates(opts, available);
   opts.skills = [];
   for (const priv of [false, true]) {
     const names = [...available].filter(([, s]) => s.private === priv).map(([n]) => n);
     if (!names.length) continue;
     const idx = await select(
       priv ? "설치할 비공개 스킬" : "설치할 공개 스킬",
-      names.map((n) => ({ label: label(n, available.get(n)) })),
+      names.map((n) => ({
+        label: label(n, available.get(n)),
+        badge: formatSkillBadge(skillStates.get(n) || "missing"),
+      })),
       { multi: true, allowEmpty: true },
     );
     opts.skills.push(...idx.map((i) => names[i]));
@@ -965,7 +1057,27 @@ function listInstalled(opts) {
   }
 }
 
-main().catch((e) => {
-  console.error(`error: ${e.message}\n\n${HELP}`);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((e) => {
+    console.error(`error: ${e.message}\n\n${HELP}`);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  TARGETS,
+  STATES,
+  displayWidth,
+  formatSkillBadge,
+  inspectSkillStates,
+  select,
+  hashDir,
+  loadRegistry,
+  saveRegistry,
+  installSkill,
+  listSkills,
+  parseArgs,
+  scopes,
+  targetDirs,
+  prompt,
+};

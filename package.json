@@ -5,6 +5,9 @@
   "bin": {
     "preinpost-skills": "bin/install.js"
   },
+  "scripts": {
+    "test": "node --test test/install.test.js"
+  },
   "files": [
     "bin",
     "*/**"
