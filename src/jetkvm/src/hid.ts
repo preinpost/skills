@@ -454,7 +454,11 @@ export function parseKeyCombo(
   const parts: string[] = [];
   let current = "";
   for (let i = 0; i < combo.length; i++) {
-    if (combo[i] === "+" && current.length > 0) {
+    // The "+" of the keypad key is not a separator.
+    if (current === "" && /^kp\+(\+|$)/i.test(combo.slice(i))) {
+      parts.push(combo.slice(i, i + 3));
+      i += 3;
+    } else if (combo[i] === "+" && current.length > 0) {
       parts.push(current);
       current = "";
     } else {
@@ -471,11 +475,11 @@ export function parseKeyCombo(
 
   for (const raw of parts) {
     const lower = raw.toLowerCase();
-    if (lower in MODIFIER_NAMES) {
+    if (Object.hasOwn(MODIFIER_NAMES, lower)) {
       modifier |= MODIFIER_NAMES[lower];
       continue;
     }
-    if (lower in NAMED_KEYS) {
+    if (Object.hasOwn(NAMED_KEYS, lower)) {
       keys.push(NAMED_KEYS[lower]);
       continue;
     }

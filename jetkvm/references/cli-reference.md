@@ -12,8 +12,8 @@ They may stand before or after the command, but not after `--`.
 
 | Flag | Meaning |
 |---|---|
-| `--host URL`, `-H URL` | Device URL (overrides `JKVM_HOST`) |
-| `--device NAME` | Use a device profile. Outranks `JKVM_HOST` |
+| `--host URL`, `-H URL` | Device URL (overrides `JKVM_HOST`). An empty value is an error |
+| `--device NAME` | Use a device profile. Outranks `JKVM_HOST`; an error together with a different `--host` |
 | `--token TOKEN` | API token. Prefer `JKVM_TOKEN_FILE`: other users can see arguments |
 | `--http` | Use the Bearer-token HTTP API even if a proxy is running. Affects `snap` and the RPC commands below; other commands ignore it |
 | `--direct`, `--no-proxy` | Bypass a running `serve` proxy |
@@ -22,6 +22,16 @@ They may stand before or after the command, but not after `--`.
 | `-v`, `--verbose` | Log connection details and progress to stderr |
 
 **RPC commands** (`info`, `display`, `media`, `wake`, `wol`, `jiggler`, `rpc`) choose their transport in this order: `--http`, a running proxy, the HTTP API if there is a token, WebRTC. All other device commands use the proxy or WebRTC. `status` is a plain HTTP request.
+
+**Token roles** on the JetKVM Mini. Each role includes the ones above it:
+
+| Role | Commands |
+|---|---|
+| `view` | `info`, `snap --http`, `status` (needs no token) |
+| `control` | `wake`, `jiggler on\|off`, `wol send`, `media mount-url\|unmount\|mount-storage` |
+| `admin` | `display`, `jiggler config`, `wol set`, `media upload\|delete` |
+
+A call above the token's role fails with `-32002`. Use a token with a higher role, or no token but the device password, which goes over WebRTC. `media upload` always needs the password too, if the device has one.
 
 ## Environment
 
@@ -37,7 +47,12 @@ They may stand before or after the command, but not after `--`.
 
 Password variables outrank the `passwordFile` of a profile.
 
-**Which device is used**: `--host`, then the `--device` profile, then `JKVM_HOST`, then the `JKVM_DEVICE` profile, then the default profile. The default profile is used only if neither a host nor a device name is given. With `JKVM_DEVICE` set, a `--host` that differs from the profile's host ignores the profile and its credentials. An explicit `--device NAME --host URL` keeps the profile's credentials and sends them to that URL.
+**Which device is used**: `--device` or `--host`, then `JKVM_HOST`, then the `JKVM_DEVICE` profile, then the default profile. The default profile is used only if neither a host nor a device name is given.
+
+A profile applies only to its own address (compared as URLs, so letter case, a default port and trailing slashes do not matter):
+
+- `--device NAME --host URL` with a different URL is a usage error (exit code 2). For another address of the same device, add a second profile with the same `--device-id`.
+- With `JKVM_DEVICE`, a different `--host` or `JKVM_HOST` wins and the whole profile is ignored: password file, token file, device ID, OS and layout.
 
 ## Observe
 
@@ -46,7 +61,7 @@ Password variables outrank the `passwordFile` of a profile.
 | `status` | HTTP probe of `/device/status`. No login; does not disconnect a session |
 | `info` | JSON with device ID, version, capabilities, video, USB, layout, target system, LED and virtual media state. Fields missing in the firmware are `null` or `{error}` |
 | `snap [out.png]` | PNG at native resolution (default `<tmpdir>/jetkvm-latest.png`). Prints `<path> <W>x<H>`. Alias `snapshot`; also `-o PATH` |
-| `snap --http [--region X,Y,W,H] [out.jpg]` | JPEG through `GET /api/screenshot`; needs a token (default `<tmpdir>/jetkvm-latest.jpg`). The region must be at least 32x32. See [Mini limits](airgap-patterns.md#8-jetkvm-mini-0525--0526) |
+| `snap --http [--region X,Y,W,H] [out.jpg]` | JPEG through `GET /api/screenshot`; needs a token (default `<tmpdir>/jetkvm-latest.jpg`). The region is in pixels of the **full `snap --http` image**, which is scaled down (about 1200x670 for a 1080p screen), and must be at least 32x32; outside the image it fails with HTTP 400. See [Mini limits](airgap-patterns.md#8-jetkvm-mini-0525--0526) |
 | `crop <in.png> <out.png> <area>` | Local PNG crop, no connection |
 | `wait [out.png] [flags]` | Wait for the screen to change, then save a PNG (default `<tmpdir>/jetkvm-wait.png`). Alias `wait-screen`; also `-o PATH` |
 | `record -o out.h264\|out.mp4 [flags]` | Record the H.264 stream without transcoding. Ctrl-C ends it early and keeps the file |
@@ -63,7 +78,7 @@ Password variables outrank the `passwordFile` of a profile.
 | `--area AREA` | whole screen | Compare only this region. The saved PNG is still the full screen |
 | `--settle DUR` | `0` | After the change, also wait until the region stays still this long |
 
-`record` flags: `--duration DUR` (default `10s`), `--mp4` (implied by an `.mp4` name; needs `ffmpeg`), `--fps N` (1..240, MP4 only; default is the measured rate).
+`record` flags: `--duration DUR` (default `10s`), `--mp4` (implied by an `.mp4` name; needs `ffmpeg`), `--fps N` (1..240, MP4 only; default is the measured rate). Through a proxy, the recording also ends by itself 5 seconds after `--duration` if the command was killed.
 
 ## Keyboard
 
@@ -98,7 +113,7 @@ Presses combos one after another. `--hold` defaults to 50 ms. Names ignore case;
 - **Modifiers**: `ctrl` (`control`), `shift`, `alt` (`option`), `win` (`super`, `meta`, `cmd`, `command`). Right side: `rctrl`, `rshift`, `ralt` (`RightAlt`, `altgr`), `rwin`. A modifier alone is a valid combo, e.g. `RightAlt`.
 - **Navigation and editing**: `enter` (`return`), `esc` (`escape`), `tab`, `space`, `backspace` (`bs`), `delete` (`del`), `insert` (`ins`), `home`, `end`, `pageup` (`pgup`), `pagedown` (`pgdn`), `up`, `down`, `left`, `right`
 - **Function and system**: `f1`..`f24`, `printscreen` (`prtsc`), `scrolllock`, `pause`, `capslock`, `numlock`, `menu` (`contextmenu`), `power`
-- **Keypad**: `kp0`..`kp9`, `kpenter`, `kp/`, `kp*`, `kp-`, `kp.`
+- **Keypad**: `kp0`..`kp9`, `kpenter`, `kp/`, `kp*`, `kp-`, `kp+`, `kp.` (also in combos: `ctrl+kp+`)
 - **Korean and Japanese**: `Hangeul` (`hangul`, `lang1`), `Hanja` (`lang2`), `katakanahiragana`, `yen`, `henkan`, `muhenkan`, `zenkakuhankaku`
 - **Media**: `mute`, `volumeup` (`volup`), `volumedown` (`voldown`)
 - Any single character of the layout: `ctrl+c`, `alt+/`
@@ -197,7 +212,7 @@ Checks the text read from the screen; stdin is the default. Prints JSON with `ok
 |---|---|
 | `pull-optical emit-encoder --mode html\|ansi [--os OS] [-o OUT]` | Generate the sender: an offline HTML page, or a terminal script (Python 3 for Linux/macOS, PowerShell for Windows). `--os` matters only for `ansi` |
 | `pull-optical decode-image PNG [-o OUT]` | Decode one captured frame |
-| `pull-optical capture -o OUT [--interval MS] [--max-arq N] [--no-arq]` | Receive all frames, verify the content and write the file |
+| `pull-optical capture -o OUT [--interval MS] [--max-arq N] [--no-arq]` | Receive all frames and write the file. Prints its `sha256`; compare it with the sender's `sha256=` ([details](airgap-patterns.md#5-receive-files-as-2d-barcodes-pull-optical)). A lost connection or HDMI signal ends it at once |
 
 All three accept `--cols` (default 48, 24..400) and `--rows` (default 28, 16..400), which must match between sender and receiver. `capture` checks the screen every 300 ms (`--interval`, 0..60000) and types `n` or a frame number plus Enter to page the sender. `--max-arq` (default 100) limits the requests by number; `--no-arq` types nothing.
 
@@ -230,7 +245,7 @@ The mode is `CDROM` (default) or `Disk`, spelled exactly so.
 | `media download URL NAME` | Let the JetKVM download a file into its storage |
 | `media download-status`, `media download-cancel` | Follow or stop that download |
 
-`media push` flags: `-m MODE`/`--mode MODE`, `--volume-id ID` (default `JETKVM`), `--hold DUR` (unmount after this time), `--bind IP`, `--advertise-host IP` (the address the JetKVM fetches from; default: detected), `--port N`.
+`media push` flags: `-m MODE`/`--mode MODE`, `--volume-id ID` (default `JETKVM`), `--hold DUR` (unmount after this time), `--bind IP`, `--advertise-host IP` (the address the JetKVM fetches from; default: detected), `--port N`. Each file must be smaller than 2 GiB, and the whole image must fit in memory. A symbolic link that leads out of the given directory is an error. On exit it unmounts only its own image.
 
 ## Local Proxy
 
@@ -241,9 +256,11 @@ The mode is `CDROM` (default) or `Disk`, spelled exactly so.
 | `-p N`, `--port N` | `0` | Port; 0 picks a free one |
 | `--bind ADDR` | `127.0.0.1` | Listen address. Other addresses expose the KVM to the network |
 | `--idle-timeout DUR` | `30m` | Stop after this time without viewers or commands |
-| `--no-token` | off | No access token. Any local process can then control the target |
+| `--no-token` | off | No access token. Any local process can then control the target, record to files and stop the proxy |
 | `--control` | off | Start with the user in control |
 | `--connect-retries N` | `2` | Extra attempts for the first connection, 0..100 |
+
+The proxy answers only to `127.0.0.1`, `localhost`, `[::1]` and the `--bind` address, on its own port, and refuses requests from other web pages (`403`). With `--bind 0.0.0.0` it also accepts the IP address of this computer that the client connected to, but no host names. The token in the URL can view and control the target; recording and stopping the proxy need a second token that only the registry file of the current user holds, which the CLI uses by itself.
 
 `serve status`, `serve stop` and `serve control agent|user` act on the running proxy. While the user has control, agent input and every RPC whose name does not start with `get`, `list` or `check` fail with exit code 1. Switching to the user cancels running and queued input. Control returns to the agent when the last viewer closes.
 

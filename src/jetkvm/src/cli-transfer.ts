@@ -365,7 +365,11 @@ async function captureFrames(
         }
       }
     } catch (err) {
-      // A single failed capture is survivable; report it if nothing better follows.
+      // Only an unreadable frame (null) is worth another try: the connection or the video is gone here.
+      if (Date.now() < deadline) {
+        const missing = total === 0 ? "" : `; missing frames: ${reassembler.getMissingFrames().join(", ")}`;
+        throw new Error(`Optical capture failed: ${errorMessage(err)}${missing}`);
+      }
       lastError = errorMessage(err);
     }
     if (reassembler.isComplete()) return { reassembler, requests };

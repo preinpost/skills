@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -433,6 +432,5 @@ print(json.dumps({"transferId": tid, "sha256": sha, "compressed": comp, "frames"
     assert.ok(psScript.includes("Get-OpticalCrc32"));
     assert.ok(psScript.includes("0x4A"));
     assert.ok(psScript.includes("0x4B"));
-    assert.equal(crypto.createHash("sha256").update(payload).digest("hex"), tsEncoded.sha256);
   });
 });

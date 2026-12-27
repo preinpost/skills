@@ -428,10 +428,10 @@ async function outboundAddress(target: Target): Promise<string> {
   }
 }
 
-/** Unmount our image, but not something that was mounted in its place meanwhile. */
+/** Unmount our image, but nothing else: media from the device's storage has no URL. Fails if the state is unknown. */
 async function unmountOurs(client: RpcCaller, url: string): Promise<boolean> {
-  const state = await client.rpc<{ url?: string } | null>("getVirtualMediaState").catch(() => undefined);
-  if (state === null || (state?.url && state.url !== url)) return false;
+  const state = await client.rpc<{ url?: string } | null>("getVirtualMediaState");
+  if (state?.url !== url) return false;
   await client.rpc("unmountImage");
   return true;
 }
@@ -469,10 +469,7 @@ async function mediaPush(g: Globals, args: string[]): Promise<void> {
     } catch (err) {
       // After a timeout the device may still have mounted it.
       if (server.requestCount() > 0) {
-        await withRpc(g, async (client) => {
-          const state = await client.rpc<{ url?: string } | null>("getVirtualMediaState");
-          if (state?.url === url) await client.rpc("unmountImage");
-        }).catch(() => undefined);
+        await withRpc(g, (client) => unmountOurs(client, url)).catch(() => undefined);
       }
       throw err;
     }
@@ -483,7 +480,9 @@ async function mediaPush(g: Globals, args: string[]): Promise<void> {
     try {
       unmounted = await withRpc(g, (client) => unmountOurs(client, url));
     } catch (err) {
-      throw new Error(`Could not unmount the image (${errorMessage(err)}); run \`media unmount\``);
+      throw new Error(
+        `Could not unmount the image (${errorMessage(err)}); if \`media status\` still shows ${url}, run \`media unmount\``,
+      );
     }
     printJson({ unmounted, requests: server.requestCount() });
   } finally {

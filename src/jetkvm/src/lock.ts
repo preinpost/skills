@@ -1,13 +1,16 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+/** How long an unreadable lock file is left alone: its owner may still be writing it. */
 const STALE_LOCK_MS = 90_000;
 const POLL_MS = 150;
 
 interface LockInfo {
   pid: number;
+  /** Tells apart the locks that one process, or a later one with the same PID, has held. */
+  nonce: string;
   createdAt: number;
   persistent?: boolean;
 }
@@ -34,24 +37,24 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+/** The content of a lock file, or null if it is missing or unreadable. */
+function readLock(lockPath: string): Partial<LockInfo> | null {
+  try {
+    const info = JSON.parse(fs.readFileSync(lockPath, "utf8")) as Partial<LockInfo> | null;
+    return typeof info?.pid === "number" ? info : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Remove the lock of a dead process, or an old unreadable one. A live process keeps its lock at any age. */
 function tryClearStaleLock(lockPath: string): void {
   try {
-    const raw = fs.readFileSync(lockPath, "utf8");
-    const info = JSON.parse(raw) as Partial<LockInfo>;
-    const age = typeof info.createdAt === "number" ? Date.now() - info.createdAt : Infinity;
-    const alive = typeof info.pid === "number" ? isPidAlive(info.pid) : false;
-    if (!alive || (!info.persistent && age > STALE_LOCK_MS)) {
-      fs.unlinkSync(lockPath);
-    }
+    const info = readLock(lockPath);
+    const stale = info ? !isPidAlive(info.pid!) : Date.now() - fs.statSync(lockPath).mtimeMs > STALE_LOCK_MS;
+    if (stale) fs.unlinkSync(lockPath);
   } catch {
-    try {
-      const stat = fs.statSync(lockPath);
-      if (Date.now() - stat.mtimeMs > STALE_LOCK_MS) {
-        fs.unlinkSync(lockPath);
-      }
-    } catch {
-      // Lock disappeared concurrently.
-    }
+    // Lock disappeared concurrently.
   }
 }
 
@@ -63,6 +66,7 @@ export async function acquireDeviceLock(
   const hash = hostHash(hostOrKey);
   const lockPath = path.join(os.tmpdir(), `jetkvm-${hash}.lock`);
   const deadline = Date.now() + timeoutMs;
+  const nonce = randomBytes(12).toString("hex");
 
   while (true) {
     try {
@@ -70,6 +74,7 @@ export async function acquireDeviceLock(
       try {
         const payload: LockInfo = {
           pid: process.pid,
+          nonce,
           createdAt: Date.now(),
           ...(opts?.persistent ? { persistent: true } : {}),
         };
@@ -82,6 +87,9 @@ export async function acquireDeviceLock(
       return () => {
         if (released) return;
         released = true;
+        // The file may have been removed by hand and now belong to someone else.
+        const current = readLock(lockPath);
+        if (current?.pid !== process.pid || current.nonce !== nonce) return;
         try {
           fs.unlinkSync(lockPath);
         } catch {
@@ -95,7 +103,10 @@ export async function acquireDeviceLock(
       }
       tryClearStaleLock(lockPath);
       if (Date.now() >= deadline) {
-        throw new Error(`Timed out waiting for device lock ${lockPath}`);
+        const pid = readLock(lockPath)?.pid;
+        throw new Error(
+          `Timed out waiting for device lock ${lockPath}${pid === undefined ? "" : ` (held by process ${pid})`}`,
+        );
       }
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }

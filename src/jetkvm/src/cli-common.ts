@@ -202,7 +202,11 @@ export function parseGlobalArgs(argv: string[]): { g: Globals; rest: string[] } 
     json: false,
   };
   const setters: Record<string, (v: string) => void> = {
-    "--host": (v) => (g.host = v),
+    "--host": (v) => {
+      // Usually an unset shell variable; falling back to another device would be wrong.
+      if (!v.trim()) throw new UsageError("--host must not be empty");
+      g.host = v;
+    },
     "--device": (v) => (g.device = v),
     "--token": (v) => (g.token = remember(v)),
     "--timeout": (v) => {
@@ -241,11 +245,31 @@ export function parseGlobalArgs(argv: string[]): { g: Globals; rest: string[] } 
 // Device resolution
 // ---------------------------------------------------------------------------
 
-/** The device profile to use, if any. An explicit --device outranks JKVM_HOST. */
+/** The address given with --host or JKVM_HOST. */
+const givenHost = (g: Globals): string | undefined => g.host || process.env.JKVM_HOST?.trim() || undefined;
+
+/** Whether two addresses are the same URL, ignoring letter case, a default port and trailing slashes. */
+function sameBaseUrl(a: string, b: string): boolean {
+  const canonical = (raw: string) => {
+    const url = normalizeBaseUrl(raw);
+    try {
+      return new URL(url).href.replace(/\/+$/, "");
+    } catch {
+      return url;
+    }
+  };
+  return canonical(a) === canonical(b);
+}
+
+/**
+ * The device profile to use, if any. A profile, and so its credentials, only ever applies to its own host:
+ * another --host is an error with --device, and drops a profile that only comes from JKVM_DEVICE, as does
+ * another JKVM_HOST. An explicit --device outranks JKVM_HOST.
+ */
 function resolveProfile(g: Globals): DeviceProfile | undefined {
   const alias = g.device ?? (process.env.JKVM_DEVICE || undefined);
-  const hostGiven = g.host || process.env.JKVM_HOST;
-  if (!alias && hostGiven) return undefined;
+  const host = givenHost(g);
+  if (alias === undefined && host) return undefined;
   const store = loadProfileStore();
   const name = alias ?? store.defaultDevice;
   if (name === undefined) return undefined;
@@ -253,8 +277,13 @@ function resolveProfile(g: Globals): DeviceProfile | undefined {
     throw new UsageError(`Unknown device "${name}" (known: ${Object.keys(store.devices).join(", ") || "none"})`);
   }
   const profile = store.devices[name];
-  // A leftover JKVM_DEVICE must not send its credentials to another --host.
-  if (!g.device && g.host && normalizeBaseUrl(g.host) !== normalizeBaseUrl(profile.host)) return undefined;
+  if (g.device === undefined) return host && !sameBaseUrl(host, profile.host) ? undefined : profile;
+  if (g.host && !sameBaseUrl(g.host, profile.host)) {
+    throw new UsageError(
+      `--host is not the address of device "${name}"; use only one of --device and --host. For another address ` +
+        "of the same device, add a second profile with the same --device-id",
+    );
+  }
   return profile;
 }
 
@@ -267,8 +296,8 @@ export interface Target {
 
 export function resolveTarget(g: Globals): Target {
   const profile = resolveProfile(g);
-  const host = g.host || (g.device ? profile?.host : process.env.JKVM_HOST || profile?.host) || "";
-  if (!host.trim()) {
+  const host = profile?.host ?? givenHost(g);
+  if (!host) {
     throw new UsageError("JKVM_HOST is not set (pass --host URL, or --device NAME, or set JKVM_HOST)");
   }
   const baseUrl = normalizeBaseUrl(host);
@@ -557,6 +586,7 @@ export async function typeLine(kvm: Kvm, line: string, layout: Layout, speed: Sp
 
 /** Whether a combo contains a character key, whose position depends on the layout. */
 export function comboNeedsLayout(combo: string): boolean {
+  if (/(^|\+)kp\+$/i.test(combo)) return comboNeedsLayout(combo.slice(0, -3).replace(/\+$/, ""));
   return combo.endsWith("+") || combo.split("+").some((part) => [...part].length === 1);
 }
 

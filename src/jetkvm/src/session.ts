@@ -51,6 +51,15 @@ export interface VideoState {
   streaming?: number;
 }
 
+/** The current video state, or `fallback` while the device has no usable one. */
+export async function currentVideoState(
+  client: { rpc<T>(method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<T> },
+  fallback: VideoState,
+): Promise<VideoState> {
+  const vs = await client.rpc<VideoState | null>("getVideoState", undefined, 5000).catch(() => null);
+  return vs?.ready && vs.width > 0 && vs.height > 0 ? vs : fallback;
+}
+
 export function normalizeBaseUrl(raw: string): string {
   let u = raw.trim();
   if (!/^https?:\/\//i.test(u)) {

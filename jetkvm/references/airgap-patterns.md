@@ -160,7 +160,7 @@ jk pull-text verify --input page.txt --start 1 -o part1.txt
 
 ## 5. Receive Files as 2D Barcodes (`pull-optical`)
 
-The target shows a file as black and white barcode frames. The CLI decodes them from the video and pages the sender with keystrokes. Each frame has a CRC and the whole file is checked with SHA-256. At the default 48x28 grid a frame carries 133 bytes, so this suits files of some KB to some tens of KB.
+The target shows a file as black and white barcode frames. The CLI decodes them from the video and pages the sender with keystrokes. Each frame has a CRC32 and a 16-bit transfer ID, the first 4 hex digits of the file's SHA-256, which the received file must match. That is not a check of the full hash, so do that yourself at the end ([below](#verify-the-received-file)). At the default 48x28 grid a frame carries 133 bytes, so this suits files of some KB to some tens of KB.
 
 **Terminal sender** (Linux/macOS with Python 3, or PowerShell):
 
@@ -179,6 +179,7 @@ jk key enter
 # Then, with the first frame fully visible
 jk snap /tmp/frame.png
 jk --timeout 30m pull-optical capture -o ./app.log
+jk snap /tmp/frame.png                                               # compare sha256= with the CLI's output
 jk type -e 'q\n'                                                     # close the sender
 ```
 
@@ -197,11 +198,15 @@ jk type -e 'open /tmp/jkopt.html\n'          # Linux: xdg-open; Windows: start
 3. Make sure that the IME is in English and CapsLock is off; `capture` does not check them.
 4. Run `capture` as above.
 
+#### Verify the received file
+
+The sender shows the first 16 digits as `sha256=...` on its screen, and `capture` prints the full `sha256`. Read the digits from a `snap` before you close the sender, and compare them with the start of the CLI's value. If they differ, discard the file and capture again.
+
 If it does not finish:
 
+- `Optical capture failed`: the connection, the proxy or the HDMI signal was lost, or the sender now shows another file. Fix that and start again.
 - `no optical frame was recognized`: the frame is cut off, covered or scaled, or `--cols`/`--rows` differ. Test with `jk snap f.png` and `jk pull-optical decode-image f.png`.
 - `Gave up after N frame requests`: the keys do not reach the sender. Check focus, or raise `--max-arq`.
-- `the screen shows another transfer`: the sender was restarted with other content. Start `capture` again.
 - Frames received so far are not kept between runs.
 - If typing is not possible, press `a` (autoplay) in the browser sender and use `--no-arq`.
 
@@ -247,7 +252,7 @@ These present a USB drive to the target or change its power state. Get the user'
 jk media push ./payload-dir --hold 30m &      # or a single file; runs until --hold or Ctrl-C
 ```
 
-It builds an ISO 9660 + Joliet image in memory, serves it from this computer and mounts it as a CD-ROM. The JetKVM must be able to reach this computer: allow the port in the firewall, and set `--advertise-host` if the detected address is wrong (VPN, several interfaces). Files are limited to 4 GiB each.
+It builds an ISO 9660 + Joliet image in memory, serves it from this computer and mounts it as a CD-ROM. The JetKVM must be able to reach this computer: allow the port in the firewall, and set `--advertise-host` if the detected address is wrong (VPN, several interfaces). The files are read into memory, so each must be smaller than 2 GiB and the whole image must fit in memory. Symbolic links that lead out of `payload-dir` are refused: copy the files in instead.
 
 | Target | Read it |
 |---|---|
@@ -280,12 +285,15 @@ jk wol send aa:bb:cc:dd:ee:ff        # needs Wake-on-LAN in the BIOS and OS, and
 ## 8. JetKVM Mini `0.5.25` / `0.5.26`
 
 - **HTTP API** (`JKVM_TOKEN_FILE`): `POST /api/rpc` accepts at most 64 KiB and one request at a time; the CLI queues its calls. Do not run several CLI processes with a token in parallel.
-- **A person has priority**: for 5 seconds after human input the device refuses calls with `-32005`. The CLI retries up to 5 times, 1.2 s apart, then fails. Wait instead of looping.
-- **`snap --http`** returns a JPEG of at most 1280x720. A full 1080p screen is scaled down and can lose up to 14 px at the right and bottom edges, which can hide a taskbar or prompt. A region of at most 1280x720 is an exact 1:1 crop:
+- **A person has priority**: for 5 seconds after human input the device refuses calls with `-32005`. The CLI retries up to 5 times, 1.2 s apart, then fails. Wait instead of looping. It never repeats a `runKeyboardMacro` call, because part of it may have been typed: check the screen first.
+- **Token roles**: `-32002` means that the token's role (`view`, `control` or `admin`) does not allow the call. See [Token roles](cli-reference.md#global-flags).
+- **`snap --http`** returns a JPEG of at most 1280x720. A full 1080p screen is scaled down and can lose up to 14 px at the right and bottom edges, which can hide a taskbar or prompt. `--region` is in pixels of that scaled image (about 1200x670 for 1080p), **not** of the screen, and a region outside it fails with HTTP 400. So take the full image first and choose the region within the size it prints:
   ```bash
-  JKVM_TOKEN_FILE="$TOKEN_FILE" jk snap --http --region 0,360,1280,720 /tmp/part.jpg
+  export JKVM_TOKEN_FILE="$TOKEN_FILE"
+  jk snap --http /tmp/full.jpg                              # prints e.g. /tmp/full.jpg 1200x670
+  jk snap --http --region 0,220,800,450 /tmp/part.jpg       # lower left part of that image
   ```
-  Plain `snap` has no such limit.
+  A region adds no detail. To read small text, use plain `snap` and `crop`, which work at native resolution.
 - **Storage** needs a TF (microSD) card. Without one, `media upload`, `mount-storage` and `download` do not work; `media push` and `mount-url` do not need it.
 - **Wi-Fi model (Mini W)**: video pauses during `media upload`. Do not take that for a lost connection.
 - **Not supported**: ATX and DC power control, CDC-ACM serial, a shell on the device.

@@ -262,6 +262,29 @@ describe("ISO 9660 + Joliet builder", () => {
   });
 });
 
+describe("ISO sources", () => {
+  it("refuses symlinks that lead out of the given directory", async (t) => {
+    const dir = tempDir(t);
+    const root = path.join(dir, "root");
+    fs.mkdirSync(path.join(root, "sub"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "root-other"));
+    fs.writeFileSync(path.join(dir, "root-other", "secret"), "secret");
+    fs.writeFileSync(path.join(root, "..data"), "inside");
+    const link = path.join(root, "sub", "link");
+    for (const target of [path.join(dir, "root-other", "secret"), path.join(dir, "root-other"), dir, "../../root-other/secret"]) {
+      fs.symlinkSync(target, link);
+      await assert.rejects(collectIsoEntriesFromPath(root), /leads out of/, target);
+      fs.unlinkSync(link);
+    }
+
+    // A link given directly is what the user asked for, whether to a file or to the directory itself.
+    fs.symlinkSync(path.join(dir, "root-other", "secret"), path.join(dir, "direct"));
+    assert.deepEqual(await collectIsoEntriesFromPath(path.join(dir, "direct")), [{ path: "direct", data: Buffer.from("secret") }]);
+    fs.symlinkSync(root, path.join(dir, "root-link"));
+    assert.deepEqual((await collectIsoEntriesFromPath(path.join(dir, "root-link"))).map((e) => e.path), ["..data"]);
+  });
+});
+
 describe("Ephemeral ISO server", () => {
   it("detects a local IPv4", () => {
     assert.equal(detectOutboundIpv4("http://127.0.0.1:8080"), "127.0.0.1");
@@ -542,6 +565,32 @@ describe("HTTP API client", () => {
     assert.equal(requests, 1);
   });
 
+  it("does not repeat a keyboard macro that a person interrupted", async (t) => {
+    let requests = 0;
+    const baseUrl = await mockDevice(t, (_req, _body, res) => {
+      requests++;
+      json(res, busy);
+    });
+    const client = new JetKvmHttpApiClient(baseUrl, FAKE_TOKEN, { busyRetryDelayMs: 1 });
+    await assert.rejects(client.rpc("runKeyboardMacro", { steps: [] }), (err: unknown) => {
+      assert.ok(err instanceof JetKvmRpcError && err.code === ERR_PERSON_CONTROL);
+      assert.match(err.message, /may have been typed/);
+      return true;
+    });
+    assert.equal(requests, 1);
+  });
+
+  it("explains token roles when a call is not allowed", async (t) => {
+    const baseUrl = await mockDevice(t, (_req, _body, res) =>
+      json(res, { jsonrpc: "2.0", id: 1, error: { code: -32002, message: "forbidden" } }, 403),
+    );
+    await assert.rejects(new JetKvmHttpApiClient(baseUrl, FAKE_TOKEN).rpc("setEDID"), (err: unknown) => {
+      assert.ok(err instanceof JetKvmRpcError && err.code === -32002);
+      for (const word of ["forbidden", "view", "control", "admin", "password", "WebRTC"]) assert.ok(err.message.includes(word), word);
+      return true;
+    });
+  });
+
   it("keeps the token out of errors and times out", async (t) => {
     const baseUrl = await mockDevice(t, (req, body, res) => {
       if (body.includes("hang")) return;
@@ -560,25 +609,31 @@ describe("HTTP API client", () => {
     );
   });
 
-  it("requests screenshots with region validation and the edge-loss warning", async (t) => {
+  it("requests screenshots with regions in screenshot pixels and the edge-loss warning", async (t) => {
     const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
     const urls: string[] = [];
     const baseUrl = await mockDevice(t, (req, _body, res) => {
       urls.push(`${req.method} ${req.url}`);
       assert.equal(req.headers.authorization, `Bearer ${FAKE_TOKEN}`);
-      res.writeHead(200, { "Content-Type": "image/jpeg" }).end(jpeg);
+      // Like a Mini with a 1080p source, whose screenshot is 1200x670.
+      const [x, y, w, h] = (new URL(req.url!, "http://x").searchParams.get("region") ?? "0,0,1,1").split(",").map(Number);
+      if (x + w > 1200 || y + h > 670) res.writeHead(400).end("region out of bounds");
+      else res.writeHead(200, { "Content-Type": "image/jpeg" }).end(jpeg);
     });
     const client = new JetKvmHttpApiClient(baseUrl, FAKE_TOKEN);
-    assert.deepEqual(await client.screenshot({ region: { x: 10, y: 20, w: 1280, h: 720 } }), {
+    assert.deepEqual(await client.screenshot({ region: { x: 0, y: 220, w: 800, h: 450 } }), {
       jpeg,
       contentType: "image/jpeg",
     });
-    assert.match((await client.screenshot()).warning ?? "", /14px/);
-    assert.match((await client.screenshot({ region: { x: 0, y: 0, w: 1281, h: 720 } })).warning ?? "", /14px/);
+    const { warning = "" } = await client.screenshot();
+    assert.match(warning, /14px/);
+    assert.match(warning, /pixels of this scaled image/);
+    assert.doesNotMatch(warning, /lossless|1:1/);
+    await assert.rejects(client.screenshot({ region: { x: 0, y: 360, w: 1280, h: 720 } }), /HTTP 400.*inside the full screenshot/);
     assert.deepEqual(urls, [
-      "GET /api/screenshot?region=10,20,1280,720",
+      "GET /api/screenshot?region=0,220,800,450",
       "GET /api/screenshot",
-      "GET /api/screenshot?region=0,0,1281,720",
+      "GET /api/screenshot?region=0,360,1280,720",
     ]);
     for (const region of [
       { x: 0, y: 0, w: 31, h: 32 },

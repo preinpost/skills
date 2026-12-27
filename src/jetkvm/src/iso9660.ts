@@ -402,7 +402,8 @@ export function buildIso9660Image(entries: IsoEntry[], opts: { volumeId?: string
 
 /**
  * Read a file, or a directory recursively, into ISO entries. Symlinks are followed;
- * a link back to one of its own ancestors is skipped. Empty directories are not represented.
+ * a link back to one of its own ancestors is skipped, and one that leads out of the given directory is an
+ * error, so that no unrelated file gets into the image. Empty directories are not represented.
  */
 export async function collectIsoEntriesFromPath(
   inputPath: string,
@@ -410,18 +411,23 @@ export async function collectIsoEntriesFromPath(
 ): Promise<IsoEntry[]> {
   const excludeDsStore = opts.excludeDsStore ?? true;
   const rootPath = path.resolve(inputPath);
+  const realRoot = await fs.realpath(rootPath);
   const entries: IsoEntry[] = [];
 
   const visit = async (absPath: string, isoPath: string, ancestors: string[]): Promise<void> => {
-    const stat = await fs.stat(absPath);
+    const real = await fs.realpath(absPath);
+    const fromRoot = path.relative(realRoot, real);
+    if (fromRoot === ".." || fromRoot.startsWith(`..${path.sep}`) || path.isAbsolute(fromRoot)) {
+      throw new Error(`Symbolic link leads out of ${rootPath}: ${absPath}`);
+    }
+    const stat = await fs.stat(real);
     if (stat.isFile()) {
-      entries.push({ path: isoPath || path.basename(absPath), data: await fs.readFile(absPath) });
+      entries.push({ path: isoPath || path.basename(absPath), data: await fs.readFile(real) });
       return;
     }
     if (!stat.isDirectory()) {
       throw new Error(`Not a regular file or directory: ${absPath}`);
     }
-    const real = await fs.realpath(absPath);
     if (ancestors.includes(real)) return;
     for (const name of (await fs.readdir(absPath)).sort()) {
       if (excludeDsStore && name === ".DS_Store") continue;

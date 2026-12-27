@@ -25,7 +25,8 @@ Observe:
   info                           Full device/video/USB/layout/media JSON status
   snap [out.png]                 Capture native PNG (default: <tmpdir>/jetkvm-latest.png)
   snap --http [--region X,Y,W,H] [out.jpg]
-                                 Capture a JPEG over the HTTP API (needs a token)
+                                 Capture a JPEG over the HTTP API (needs a token); the region is in
+                                 pixels of that scaled-down image, not of the screen
   crop <in.png> <out.png> <area> Crop PNG locally (top-left|top-right|bottom-left|bottom-right|top|bottom|left|right|center|WxH+X+Y)
   wait [out.png] [-t 60s] [--interval 1s] [--threshold 0.01] [--area AREA] [--settle DUR]
                                  Wait until the screen (or AREA) changes, then stays still for DUR; save PNG

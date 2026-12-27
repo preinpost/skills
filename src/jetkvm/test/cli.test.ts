@@ -8,7 +8,16 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { parseArgs, parseDurationMs, parseGlobalArgs, resolveTarget } from "../src/cli-common.js";
+import {
+  UsageError,
+  comboNeedsLayout,
+  parseArgs,
+  parseDurationMs,
+  parseGlobalArgs,
+  readPassword,
+  resolveOs,
+  resolveTarget,
+} from "../src/cli-common.js";
 import { splitDelta } from "../src/cli-input.js";
 import { finishCommand } from "../src/cli-transfer.js";
 import { MacroStep, combosToMacroSteps, getCharStroke } from "../src/hid.js";
@@ -125,23 +134,46 @@ describe("CLI argument parsing", () => {
     try {
       process.env.JKVM_CONFIG = file("resolve.json");
       const devices = {
-        a: { name: "a", host: "http://a", deviceId: "ID-A" },
+        a: { name: "a", host: "http://a", deviceId: "ID-A", targetOs: "windows", passwordFile: file("pw-a"), tokenFile: "/token-a" },
         b: { name: "b", host: "http://b" },
       };
       fs.writeFileSync(process.env.JKVM_CONFIG, JSON.stringify({ version: 1, defaultDevice: "a", devices }));
-      const resolve = (args: string[], env: Env = {}) => {
-        delete process.env.JKVM_HOST;
-        delete process.env.JKVM_DEVICE;
+      fs.writeFileSync(file("pw-a"), "password-of-a\n");
+      const use = (args: string[], env: Env) => {
+        for (const k of Object.keys(process.env)) if (/^JKVM_(?!CONFIG)/.test(k)) delete process.env[k];
         Object.assign(process.env, env);
-        const t = resolveTarget(parseGlobalArgs(args).g);
+        const { g } = parseGlobalArgs(args);
+        return { g, t: resolveTarget(g) };
+      };
+      const resolve = (args: string[], env: Env = {}) => {
+        const { t } = use(args, env);
         return [t.baseUrl, t.lockKey, t.profile?.name];
       };
       assert.deepEqual(resolve([]), ["http://a", "device:ID-A", "a"]);
       assert.deepEqual(resolve(["--device", "b"]), ["http://b", "http://b", "b"]);
-      assert.deepEqual(resolve(["--device", "a", "--host", "10.0.0.9"]), ["http://10.0.0.9", "device:ID-A", "a"]);
+      assert.throws(() => resolve(["--device", "a", "--host", "10.0.0.9"]), (e: Error) => e instanceof UsageError && /--device-id/.test(e.message));
+      for (const same of ["http://a", "a", "HTTP://A:80/"]) {
+        assert.deepEqual(resolve(["--device", "a", "--host", same]), ["http://a", "device:ID-A", "a"]);
+        assert.deepEqual(resolve([], { JKVM_DEVICE: "a", JKVM_HOST: same }), ["http://a", "device:ID-A", "a"]);
+      }
       assert.deepEqual(resolve([], { JKVM_HOST: "http://x" }), ["http://x", "http://x", undefined]);
       assert.deepEqual(resolve(["--device", "b"], { JKVM_HOST: "http://x" }), ["http://b", "http://b", "b"]);
-      assert.deepEqual(resolve(["--host", "http://x"], { JKVM_DEVICE: "a" }), ["http://x", "http://x", undefined]);
+      // A profile from JKVM_DEVICE is dropped as a whole for any other address.
+      for (const [args, env] of [
+        [["--host", "http://x"], { JKVM_DEVICE: "a" }],
+        [[], { JKVM_DEVICE: "a", JKVM_HOST: "http://x" }],
+        [["--host", "http://x"], { JKVM_DEVICE: "a", JKVM_HOST: "http://a" }],
+      ] as Array<[string[], Env]>) {
+        assert.deepEqual(resolve(args, env), ["http://x", "http://x", undefined]);
+        const { g, t } = use(args, env);
+        assert.deepEqual([t.deviceId, readPassword(t), resolveOs(g, undefined)], [undefined, "", "linux"]);
+      }
+      const own = use([], { JKVM_DEVICE: "a" });
+      assert.deepEqual([readPassword(own.t), resolveOs(own.g, undefined)], ["password-of-a", "windows"]);
+      for (const empty of ["", " "]) {
+        assert.throws(() => resolve(["--host", empty], { JKVM_DEVICE: "a" }), (e: Error) => e instanceof UsageError);
+        assert.deepEqual(resolve([], { JKVM_DEVICE: "a", JKVM_HOST: empty }), ["http://a", "device:ID-A", "a"]);
+      }
       assert.throws(() => resolve(["--device", "zzz"]), /Unknown device "zzz" \(known: a, b\)/);
     } finally {
       process.env = saved;
@@ -152,6 +184,7 @@ describe("CLI argument parsing", () => {
     const de = { name: "de-DE", chars: new Map([["z", [{ modifier: 0, key: 0x1c }]], ["ê", [{ modifier: 0, key: 1 }, { modifier: 0, key: 2 }]]]) };
     assert.deepEqual(combosToMacroSteps(["ctrl+z"], de)[0], { modifier: 1, keys: [0x1c], delayMs: 50 });
     assert.throws(() => combosToMacroSteps(["ctrl+ê"], de), /Unknown key/);
+    assert.deepEqual(["kp+", "ctrl+KP+", "enter", "+", "ctrl++", "a+kp+"].map(comboNeedsLayout), [false, false, false, true, true, true]);
   });
 });
 
@@ -346,6 +379,8 @@ describe("CLI bundle offline", () => {
       ["type", "--speed", "warp", "a"],
       ["key", "-l", "en-US", "ctrl+nokey"],
       ["key", "nokey"],
+      ["key", "constructor"],
+      ["wake", "--host", ""],
       ["type-ko", "🎉"],
       ["push", "--file", "/nonexistent", "--dest", "x"],
       ["pull-optical", "emit-encoder", "--mode", "pdf"],
@@ -519,6 +554,21 @@ describe("CLI bundle through a proxy", () => {
       const done = await early.result;
       assert.equal(done.code, 0, done.err);
       assert.ok(JSON.parse(done.out).frameCount > 0);
+
+      // The proxy got a time limit, so it does not record forever if the command is killed.
+      const seen: unknown[] = [];
+      const original = JetKvmProxyServer.prototype as unknown as { startRecorder: (file: string, ms: number) => void };
+      const { startRecorder } = original;
+      original.startRecorder = function (out, ms) {
+        seen.push(ms);
+        startRecorder.call(this, out, ms);
+      };
+      try {
+        await ok(["record", "-o", raw, "--duration", "200ms", ...host]);
+      } finally {
+        original.startRecorder = startRecorder;
+      }
+      assert.deepEqual(seen, [5200]);
     });
   });
 
@@ -615,7 +665,7 @@ describe("CLI bundle through a proxy", () => {
   });
 
   it("captures optical frames and requests the ones it missed", async () => {
-    await withProxy(async ({ host, state }) => {
+    await withProxy(async ({ host, state, session }) => {
       const data = Buffer.from(Array.from({ length: 700 }, (_, i) => (i * 7919) % 251));
       const { frames } = encodeOpticalPayload(data, { compress: "none" });
       assert.ok(frames.length > 4);
@@ -648,6 +698,17 @@ describe("CLI bundle through a proxy", () => {
       assert.equal(stuck.code, 1);
       assert.match(stuck.err, /Gave up after 1 frame requests/);
       assert.ok(!fs.existsSync(file("never.out")));
+
+      // A lost connection ends the capture at once instead of at the timeout.
+      let captures = 0;
+      session.captureKeyframe = async () => {
+        captures++;
+        throw new Error("session is disconnected");
+      };
+      const lost = await cli(["pull-optical", "capture", "-o", file("never.out"), "--interval", "10", "--timeout", "60s", ...host]);
+      assert.equal(lost.code, 1);
+      assert.match(lost.err, /Optical capture failed: session is disconnected/);
+      assert.equal(captures, 1);
     });
   });
 
@@ -656,7 +717,7 @@ describe("CLI bundle through a proxy", () => {
       const dir = file("iso");
       fs.mkdirSync(dir);
       fs.writeFileSync(path.join(dir, "읽기.txt"), "hello");
-      let mounted: { url: string } | null = null;
+      let mounted: { url?: string; filename?: string } | null = null;
       let magic = "";
       state.rpc.mountWithHTTP = async (params) => {
         const res = await fetch(String(params!.url), { headers: { Range: "bytes=32769-32773" } });
@@ -682,10 +743,22 @@ describe("CLI bundle through a proxy", () => {
 
       const unmounts = () => log.rpc.filter((c) => c.method === "unmountImage").length;
       const before = unmounts();
-      const swapped = start(["media", "push", dir, "--hold", "500ms", ...host]);
-      while (!swapped.out().includes("\n")) await new Promise((r) => setTimeout(r, 20));
-      mounted = { url: "http://someone/else.iso" };
-      assert.equal(lines((await swapped.result).out)[1].unmounted, false);
+      // Media from storage has no URL.
+      for (const other of [{ url: "http://someone/else.iso" }, { filename: "a.img" }, null]) {
+        const swapped = start(["media", "push", dir, "--hold", "500ms", ...host]);
+        while (!swapped.out().includes("\n")) await new Promise((r) => setTimeout(r, 20));
+        mounted = other;
+        assert.equal(lines((await swapped.result).out)[1].unmounted, false);
+        assert.equal(mounted, other);
+      }
+      const unknown = start(["media", "push", dir, "--hold", "500ms", ...host]);
+      while (!unknown.out().includes("\n")) await new Promise((r) => setTimeout(r, 20));
+      state.rpc.getVirtualMediaState = () => {
+        throw new Error("state unavailable");
+      };
+      const failed = await unknown.result;
+      assert.equal(failed.code, 1);
+      assert.match(failed.err, /Could not unmount the image \(.*state unavailable/);
       state.rpc.mountWithHTTP = () => {
         throw new Error("another virtual media is already mounted");
       };

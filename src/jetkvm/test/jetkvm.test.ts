@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -218,6 +219,16 @@ describe("HID encoding", () => {
       { modifier: MOD_RALT, keys: [], delayMs: 70 },
       { modifier: 0, keys: [], delayMs: 30 },
     ]);
+  });
+
+  it("parses the keypad plus, and does not take object properties for keys", () => {
+    for (const combo of ["kp+", "KP+"]) assert.deepEqual(parseKeyCombo(combo), { modifier: 0, keys: [0x57] });
+    assert.deepEqual(parseKeyCombo("ctrl+kp+"), { modifier: MOD_LCTRL, keys: [0x57] });
+    assert.deepEqual(parseKeyCombo("kp++a"), { modifier: 0, keys: [0x57, 0x04] });
+    assert.deepEqual(parseKeyCombo("ctrl++"), parseKeyCombo("ctrl+shift+="));
+    for (const bad of ["constructor", "toString", "ctrl+valueOf", "__proto__", "kp+a"]) {
+      assert.throws(() => parseKeyCombo(bad), /Unknown key token/, bad);
+    }
   });
 
   it("maps five mouse buttons and their aliases", () => {
@@ -492,6 +503,8 @@ describe("H264Depacketizer", () => {
       assert.deepEqual(fs.readFileSync(outPath), expected);
       assert.equal(rec.pushUnit(key, 2000), false);
       assert.deepEqual(await rec.close(), result);
+      assert.throws(() => new H264Recorder(outPath), /already exists/);
+      assert.deepEqual(fs.readFileSync(outPath), expected);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -506,6 +519,43 @@ describe("Cross-platform lock & loginLocal", () => {
     release();
     const release2 = await acquireDeviceLock(key, 1000);
     release2();
+  });
+
+  it("only takes over locks of dead processes, and only removes its own", async () => {
+    const key = `http://unit-lock-${process.pid}-${Date.now()}`;
+    const lockPath = path.join(os.tmpdir(), `jetkvm-${hostHash(key)}.lock`);
+    const old = Date.now() - 3_600_000;
+    const age = () => fs.utimesSync(lockPath, old / 1000, old / 1000);
+    const write = (content: unknown) => {
+      fs.writeFileSync(lockPath, typeof content === "string" ? content : JSON.stringify(content));
+      age();
+    };
+    const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
+    try {
+      // Held by a live process for an hour, without `persistent`.
+      write({ pid: process.pid, nonce: "other", createdAt: old });
+      await assert.rejects(acquireDeviceLock(key, 200), new RegExp(`held by process ${process.pid}`));
+      assert.equal(JSON.parse(fs.readFileSync(lockPath, "utf8")).nonce, "other");
+
+      for (const stale of [{ pid: deadPid, createdAt: Date.now(), persistent: true }, "{broken", "null"]) {
+        write(stale);
+        (await acquireDeviceLock(key, 1000))();
+        assert.equal(fs.existsSync(lockPath), false);
+      }
+      fs.writeFileSync(lockPath, ""); // Still being written.
+      await assert.rejects(acquireDeviceLock(key, 200), /Timed out/);
+      fs.unlinkSync(lockPath);
+
+      const release = await acquireDeviceLock(key, 1000);
+      const mine = JSON.parse(fs.readFileSync(lockPath, "utf8")) as { pid: number; nonce: string };
+      assert.match(mine.nonce, /^[0-9a-f]{24}$/);
+      const theirs = { ...mine, nonce: "someone-else" };
+      write(theirs);
+      release();
+      assert.deepEqual(JSON.parse(fs.readFileSync(lockPath, "utf8")), theirs);
+    } finally {
+      fs.rmSync(lockPath, { force: true });
+    }
   });
 
   it("normalizes device and URL lock keys", async () => {
@@ -886,12 +936,102 @@ describe("Multiplexing proxy server & fan-out", () => {
           sock.on("close", () => resolve(data));
           sock.on("error", reject);
         });
-      assert.match(await raw(["GET // HTTP/1.1", "Host: x", "Connection: close"]), /^HTTP\/1\.1 400 /);
-      const upgrade = ["Host: x", "Connection: Upgrade", "Upgrade: websocket"];
+      const own = `Host: 127.0.0.1:${port}`;
+      assert.match(await raw(["GET // HTTP/1.1", own, "Connection: close"]), /^HTTP\/1\.1 400 /);
+      const upgrade = [own, "Connection: Upgrade", "Upgrade: websocket"];
       assert.match(await raw(["GET // HTTP/1.1", ...upgrade]), /^HTTP\/1\.1 400 /);
       assert.match(await raw(["GET /ws HTTP/1.1", ...upgrade]), /^HTTP\/1\.1 401 /);
       assert.equal((await client.health()).ok, true);
     });
+  });
+
+  /** The status of a request with arbitrary headers, which fetch() does not allow; 101 is an open WebSocket. */
+  const statusOf = (port: number, method: string, route: string, headers: Record<string, string>, host = "127.0.0.1") =>
+    new Promise<number>((resolve, reject) => {
+      const req = http.request({ host, port, method, path: route, headers, agent: false }, (res) => {
+        res.resume();
+        resolve(res.statusCode!);
+      });
+      req.on("upgrade", (res, socket) => {
+        socket.destroy();
+        resolve(res.statusCode!);
+      });
+      req.on("error", reject);
+      req.end(method === "POST" ? "{}" : undefined);
+    });
+  const WS_HEADERS = {
+    Connection: "Upgrade",
+    Upgrade: "websocket",
+    "Sec-WebSocket-Version": "13",
+    "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+  };
+
+  it("refuses foreign Host and Origin headers on every route, with or without a token", async () => {
+    for (const noToken of [false, true]) {
+      await withProxy(
+        async ({ port, client, mock }) => {
+          const token = (client as unknown as { token: string }).token;
+          const auth: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+          const check = async (headers: Record<string, string>, allowed: boolean) => {
+            const label = JSON.stringify({ noToken, headers });
+            for (const [method, route] of [["GET", "/"], ["GET", "/api/health"], ["POST", "/api/cancel"]]) {
+              assert.equal(await statusOf(port, method, route, { ...auth, ...headers }), allowed ? 200 : 403, `${route} ${label}`);
+            }
+            assert.equal(await statusOf(port, "GET", "/ws", { ...auth, ...WS_HEADERS, ...headers }), allowed ? 101 : 403, `/ws ${label}`);
+          };
+          for (const host of [`127.0.0.1:${port}`, `localhost:${port}`, `LOCALHOST:${port}`, `[::1]:${port}`]) {
+            await check({ Host: host }, true);
+            await check({ Host: host, Origin: `http://${host}` }, true);
+          }
+          const cancels = mock.state.cancelCount;
+          for (const host of [`evil.example:${port}`, "127.0.0.1", `127.0.0.1:${port + 1}`, `127.0.0.1.evil.example:${port}`, `x@127.0.0.1:${port}`]) {
+            await check({ Host: host }, false);
+          }
+          for (const origin of ["http://evil.example", "null", `https://127.0.0.1:${port}`, `http://127.0.0.1:${port + 1}`, `http://evil.example:${port}`]) {
+            await check({ Host: `127.0.0.1:${port}`, Origin: origin }, false);
+          }
+          assert.equal(mock.state.cancelCount, cancels);
+        },
+        { noToken },
+      );
+    }
+  });
+
+  it("accepts the address a client connected to when bound to all interfaces", async (t) => {
+    const lan = Object.values(os.networkInterfaces()).flat().find((a) => a?.family === "IPv4" && !a.internal)?.address;
+    if (!lan) return t.skip("no external IPv4 interface");
+    await withProxy(
+      async ({ port }) => {
+        assert.equal(await statusOf(port, "GET", "/", { Host: `${lan}:${port}` }, lan), 200);
+        assert.equal(await statusOf(port, "GET", "/", { Host: `evil.example:${port}` }, lan), 403);
+        assert.equal(await statusOf(port, "GET", "/", { Host: `${lan}:${port}` }), 403);
+      },
+      { bind: "0.0.0.0", noToken: true },
+    );
+  });
+
+  it("keeps running after WebSocket messages that are not commands", async () => {
+    const rejections: unknown[] = [];
+    const onRejection = (err: unknown) => rejections.push(err);
+    process.on("unhandledRejection", onRejection);
+    try {
+      await withProxy(async ({ client, viewer }) => {
+        const v = await viewer();
+        for (const msg of [null, 1, "x", [], true]) {
+          v.send(msg);
+          assert.match(String((await v.next("error")).message), /JSON objects/);
+        }
+        v.send({ type: { toString: null } });
+        v.send({ type: "setControlMode", mode: "user" });
+        v.send({ type: "combo", combos: [{ toString: null }] });
+        await v.next("error");
+        assert.equal((await client.health()).controlMode, "user");
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(rejections, []);
+    } finally {
+      process.off("unhandledRejection", onRejection);
+    }
   });
 
   it("splits huge macros, keeps normal ones whole, and answers 413 to oversized bodies", async () => {
@@ -912,7 +1052,7 @@ describe("Multiplexing proxy server & fan-out", () => {
         assert.equal(res.status, 413);
         assert.match(((await res.json()) as { error: string }).error, /Payload Too Large/);
       }
-      assert.equal((await request("POST", "/api/macro", "{")).status, 400);
+      for (const bad of ["{", "null", "[]", "1"]) assert.equal((await request("POST", "/api/macro", bad)).status, 400, bad);
       assert.equal((await client.health()).ok, true);
     });
   });
@@ -1067,13 +1207,21 @@ describe("Multiplexing proxy server & fan-out", () => {
       await new Promise((r) => setTimeout(r, 60));
       mock.state.frame = screen(40, 40);
       assert.equal((await immediate).diff, "1.0000");
+
+      // A change to a larger resolution must not cut the image to the old size.
+      const resized = client.wait({ ...opts, waitMs: 5000 });
+      await new Promise((r) => setTimeout(r, 60));
+      mock.state.video = { ready: true, width: 640, height: 360, fps: 30 };
+      mock.state.frame = encodePcmKeyframe(640, 368, () => 200);
+      const larger = await resized;
+      assert.deepEqual([larger.width, larger.height], [640, 360]);
     });
   });
 
   it("records upstream video to a file", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "jetkvm-proxy-rec-"));
     try {
-      await withProxy(async ({ mock, client, port }) => {
+      await withProxy(async ({ mock, server, client, port }) => {
         const outPath = path.join(tmpDir, "out.h264");
         const annexB = encodePcmKeyframe(32, 16, () => 90);
         const [, sps, pps, idr] = annexB.toString("latin1").split("\0\0\0\x01").map((n) => Buffer.from(n, "latin1"));
@@ -1095,6 +1243,11 @@ describe("Multiplexing proxy server & fan-out", () => {
         assert.equal((await client.health()).recording, false);
         await assert.rejects(client.stopRecording(), /No recording is in progress/);
 
+        // An existing file is never touched.
+        await assert.rejects(client.startRecording(outPath), /already exists/);
+        assert.equal(fs.statSync(outPath).size, annexB.length * 2);
+        assert.equal((await client.health()).recording, false);
+
         const token = (client as unknown as { token: string }).token;
         const crossOrigin = await fetch(`http://127.0.0.1:${port}/api/record/start`, {
           method: "POST",
@@ -1102,10 +1255,57 @@ describe("Multiplexing proxy server & fan-out", () => {
           body: JSON.stringify({ outPath }),
         });
         assert.equal(crossOrigin.status, 403);
+
+        // Without a stop request, the recording ends at its limit and its result stays available once.
+        const limited = path.join(tmpDir, "limited.h264");
+        await client.startRecording(limited, { maxDurationMs: 100 });
+        mock.emitVideo(unit);
+        assert.equal((await client.health()).recording, true);
+        await until(() => !server.getHealth().recording, "recording limit");
+        mock.emitVideo(unit);
+        assert.equal(fs.statSync(limited).size, annexB.length);
+        assert.equal((await client.stopRecording()).frameCount, 1);
+        await assert.rejects(client.stopRecording(), /No recording is in progress/);
+        await assert.rejects(client.startRecording(path.join(tmpDir, "x"), { maxDurationMs: -1 }), /positive/);
+
+        // The timer of a stopped recording does not end the next one.
+        await client.startRecording(path.join(tmpDir, "one.h264"), { maxDurationMs: 100 });
+        await client.stopRecording();
+        await client.startRecording(path.join(tmpDir, "two.h264"));
+        await new Promise((r) => setTimeout(r, 150));
+        assert.equal((await client.health()).recording, true);
+        await client.stopRecording();
       });
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("does not let the viewer token record or shut down", async () => {
+    const baseUrl = uniqueHost();
+    await withProxy(
+      async ({ request, client, server }) => {
+        const outPath = path.join(os.tmpdir(), `jetkvm-viewer-token-${process.pid}.h264`);
+        const regPath = proxyRegistryPath(baseUrl);
+        const { adminToken, token } = JSON.parse(fs.readFileSync(regPath, "utf8")) as { adminToken: string; token: string };
+        assert.ok(adminToken && adminToken !== token);
+        if (process.platform !== "win32") assert.equal(fs.statSync(regPath).mode & 0o777, 0o600);
+        // `request` uses the viewer token.
+        for (const route of ["/api/record/start", "/api/record/stop", "/api/shutdown"]) {
+          assert.equal((await request("POST", route, { outPath })).status, 403, route);
+          assert.equal((await request("POST", `${route}?token=${adminToken}`, { outPath })).status, 403, route);
+        }
+        assert.equal(fs.existsSync(outPath), false);
+        assert.equal((await request("GET", "/api/health")).status, 200);
+        const shown = (await (await request("GET", "/")).text()) + JSON.stringify(await client.health()) + server.viewerUrl;
+        assert.ok(!shown.includes(adminToken));
+
+        const found = await discoverRunningProxy(baseUrl);
+        await found!.client.shutdown();
+        await server.waitUntilStopped();
+      },
+      { baseUrl, writeRegistry: true },
+    );
   });
 
   it("closes a session that finishes connecting after stop()", async () => {

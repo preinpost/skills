@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +23,7 @@ import {
   sleep,
   writeOutputFile,
 } from "./cli-common.js";
+import { currentVideoState } from "./session.js";
 import {
   H264Recorder,
   H264RecorderStats,
@@ -160,8 +162,10 @@ export async function cmdWait(g: Globals, args: string[]): Promise<void> {
       const { changed, settled } = tracker.update(prev ? thumbDiffFraction(prev, next.thumb) : diff, Date.now());
       if (settled) {
         ensureParentDir(outPath);
-        await decodeAnnexBToPng(next.frame, outPath, vs.width, vs.height);
-        printImage(g, outPath, vs.width, vs.height, { diff: diff.toFixed(4) });
+        // The change may have been a new resolution.
+        const now = await currentVideoState(session, vs);
+        const dims = await decodeAnnexBToPng(next.frame, outPath, now.width, now.height);
+        printImage(g, outPath, dims.width, dims.height, { diff: diff.toFixed(4) });
         return;
       }
       if (changed) prev = next.thumb;
@@ -184,7 +188,8 @@ async function recordTo(g: Globals, rawPath: string, durationMs: number): Promis
   try {
     if (proxy) {
       await requireVideo(proxy);
-      await proxy.startRecording(rawPath);
+      // The proxy ends the recording by itself if this process gets killed.
+      await proxy.startRecording(rawPath, { maxDurationMs: durationMs + 5000 });
       await signals.wait(durationMs);
       return await proxy.stopRecording();
     }
@@ -227,7 +232,8 @@ export async function cmdRecord(g: Globals, args: string[]): Promise<void> {
 
   ensureParentDir(outPath);
   // Recorded next to the output, so an existing file is only replaced by a finished recording.
-  const rawPath = path.resolve(`${outPath}.${process.pid}.part.h264`);
+  // The random name makes sure that the cleanup below only removes our own file.
+  const rawPath = path.resolve(`${outPath}.${randomBytes(6).toString("hex")}.part.h264`);
   let stats: H264RecorderStats;
   try {
     stats = await recordTo(g, rawPath, durationMs);

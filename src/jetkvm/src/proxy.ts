@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http, { IncomingMessage, ServerResponse } from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
@@ -18,6 +19,7 @@ import {
   JetKvmSession,
   SessionOptions,
   VideoState,
+  currentVideoState,
   estimateTypeTextMs,
   normalizeBaseUrl,
 } from "./session.js";
@@ -41,7 +43,13 @@ export interface ProxyRegistryEntry {
   pid: number;
   port: number;
   bind: string;
+  /** Part of the viewer URL. */
   token: string;
+  /**
+   * Also allows what affects this computer (recording to a file, shutdown). It is only in the registry file,
+   * and absent with noToken.
+   */
+  adminToken?: string;
   host: string;
   url: string;
   startedAt: number;
@@ -123,6 +131,10 @@ const MAX_DISCARD_BYTES = 64 * 1024 * 1024;
 const MAX_ATOMIC_MACRO_STEPS = 4096;
 const TYPE_TEXT_RUN_BYTES = 60 * 1024;
 const MAX_TIMER_MS = 2 ** 31 - 1;
+/** Ends a recording whose client did not set a limit and never came back to stop it. */
+const DEFAULT_MAX_RECORDING_MS = 10 * 60_000;
+/** Requests that write files or end the process on this computer: the viewer token is not enough. */
+const ADMIN_ROUTES = new Set(["/api/record/start", "/api/record/stop", "/api/shutdown"]);
 /** RPC methods that only read state and so stay available while a human has control. */
 const READ_ONLY_RPC = /^(get|list|check)[A-Z]/;
 
@@ -130,6 +142,23 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 function httpError(statusCode: number, message: string): Error & { statusCode: number } {
   return Object.assign(new Error(message), { statusCode });
+}
+
+const isWildcard = (bind: string): boolean => bind === "0.0.0.0" || bind === "::";
+
+/** The address to reach a proxy at from this computer, as written in a URL. */
+function connectHostOf(bind: string): string {
+  const host = isWildcard(bind) ? "127.0.0.1" : bind;
+  return net.isIPv6(host) ? `[${host}]` : host;
+}
+
+/** A host name or address as URLs spell it, or null if it cannot be in one. */
+function canonicalHost(host: string): string | null {
+  try {
+    return new URL(`http://${net.isIPv6(host) ? `[${host}]` : host}`).hostname;
+  } catch {
+    return null;
+  }
 }
 
 /** Registry file for a base URL or a `device:<id>` key. */
@@ -165,6 +194,10 @@ function safeTokenEquals(expected: string, provided: string): boolean {
   return timingSafeEqual(a, b);
 }
 
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const tooLarge = () => httpError(413, `Payload Too Large (limit ${maxBytes} bytes)`);
@@ -192,11 +225,14 @@ function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage, maxByte
         resolve({} as T);
         return;
       }
+      let body: unknown;
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")) as T);
+        body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } catch {
-        reject(httpError(400, "Invalid JSON body"));
+        // Reported below.
       }
+      if (isJsonObject(body)) resolve(body as T);
+      else reject(httpError(400, "Invalid JSON body (expected an object)"));
     });
     req.on("error", reject);
   });
@@ -242,6 +278,7 @@ export class JetKvmProxyServer {
   private readonly idleTimeoutMs: number;
   private readonly connectTimeoutMs: number;
   private readonly token: string;
+  private readonly adminToken: string;
   private readonly verbose: boolean;
   private readonly shouldWriteRegistry: boolean;
   private readonly deviceId: string | undefined;
@@ -274,7 +311,10 @@ export class JetKvmProxyServer {
   private inputEpoch = 0;
   private ledState: KeyboardLedState | null = null;
   private recorder: H264Recorder | null = null;
+  private recordTimer: NodeJS.Timeout | null = null;
   private recordError: string | null = null;
+  /** Result of a recording that reached its time limit, for a client that still comes to stop it. */
+  private endedRecording: Awaited<ReturnType<H264Recorder["close"]>> | null = null;
   private cachedVideoState: VideoState | null = null;
   private refreshingVideoState = false;
   private currentSps: Buffer | null = null;
@@ -294,6 +334,7 @@ export class JetKvmProxyServer {
     this.idleTimeoutMs = opts.idleTimeoutMs ?? 30 * 60_000;
     this.connectTimeoutMs = opts.timeoutMs ?? 30_000;
     this.token = opts.noToken ? "" : randomBytes(16).toString("hex");
+    this.adminToken = opts.noToken ? "" : randomBytes(16).toString("hex");
     this.controlMode = opts.initialControlMode ?? "agent";
     this.verbose = Boolean(opts.verbose);
     this.shouldWriteRegistry = opts.writeRegistry ?? true;
@@ -311,7 +352,7 @@ export class JetKvmProxyServer {
   }
 
   get connectHost(): string {
-    return this.bind === "0.0.0.0" || this.bind === "::" ? "127.0.0.1" : this.bind;
+    return connectHostOf(this.bind);
   }
 
   get port(): number {
@@ -375,6 +416,10 @@ export class JetKvmProxyServer {
       const refuse = (status: string) => {
         socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
       };
+      if (!this.isTrustedSource(req)) {
+        refuse("403 Forbidden");
+        return;
+      }
       const parsed = this.parseRequestUrl(req);
       if (!parsed) {
         refuse("400 Bad Request");
@@ -412,6 +457,7 @@ export class JetKvmProxyServer {
       port: this.actualPort,
       bind: this.bind,
       token: this.token,
+      ...(this.adminToken ? { adminToken: this.adminToken } : {}),
       host: this.baseUrl,
       url: this.viewerUrl,
       startedAt: this.startedAt,
@@ -420,7 +466,9 @@ export class JetKvmProxyServer {
 
     if (this.shouldWriteRegistry) {
       for (const regPath of this.registryPaths) {
-        fs.writeFileSync(regPath, JSON.stringify(entry) + "\n", { mode: 0o600 });
+        // Created anew, because the mode does not apply to a file that is left over.
+        fs.rmSync(regPath, { force: true });
+        fs.writeFileSync(regPath, JSON.stringify(entry) + "\n", { mode: 0o600, flag: "wx" });
       }
     }
 
@@ -486,8 +534,7 @@ export class JetKvmProxyServer {
     // Closing the upstream first fails requests in flight, which the HTTP server would otherwise wait for.
     await this.closeUpstream();
     await httpClosed;
-    await this.recorder?.close();
-    this.recorder = null;
+    await this.takeRecorder()?.close();
 
     if (this.shouldWriteRegistry) {
       for (const regPath of this.registryPaths) {
@@ -631,13 +678,40 @@ export class JetKvmProxyServer {
     }
   }
 
+  /** End the current recording, if any. The caller closes it. */
+  private takeRecorder(): H264Recorder | null {
+    if (this.recordTimer) clearTimeout(this.recordTimer);
+    this.recordTimer = null;
+    const recorder = this.recorder;
+    this.recorder = null;
+    return recorder;
+  }
+
+  private startRecorder(outPath: string, maxDurationMs: number): void {
+    this.recorder = new H264Recorder(outPath);
+    this.recordError = null;
+    this.endedRecording = null;
+    this.recordTimer = setTimeout(() => {
+      this.log(`recording reached its limit of ${maxDurationMs}ms`);
+      this.takeRecorder()
+        ?.close()
+        .then((stats) => {
+          this.endedRecording = stats;
+        })
+        .catch((err: unknown) => {
+          this.recordError = `Recording stopped: ${err instanceof Error ? err.message : String(err)}`;
+        });
+    }, maxDurationMs);
+    this.session?.requestKeyframe();
+  }
+
   private recordUnit(au: H264AccessUnit): void {
     const recorder = this.recorder;
     if (!recorder) return;
     try {
       recorder.pushUnit(au);
     } catch (err) {
-      this.recorder = null;
+      this.takeRecorder();
       this.recordError = `Recording stopped: ${err instanceof Error ? err.message : String(err)}`;
       this.log(this.recordError);
       void recorder.close().catch(() => {});
@@ -763,13 +837,19 @@ export class JetKvmProxyServer {
 
     ws.on("message", (raw) => {
       this.lastActivityAt = Date.now();
-      let msg: Record<string, unknown>;
+      let msg: unknown;
       try {
-        msg = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
+        msg = JSON.parse(raw.toString("utf8"));
       } catch {
         return;
       }
-      void this.handleViewerCommand(ws, msg);
+      if (!isJsonObject(msg)) {
+        this.sendViewerError(ws, "Viewer messages must be JSON objects");
+        return;
+      }
+      this.handleViewerCommand(ws, msg).catch((err: unknown) => {
+        this.log(`viewer command failed: ${err instanceof Error ? err.message : String(err)}`);
+      });
     });
 
     ws.on("close", () => {
@@ -811,8 +891,12 @@ export class JetKvmProxyServer {
     this.session?.cancelMacro?.();
   }
 
+  private sendViewerError(ws: WebSocket, message: string): void {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "error", message }));
+  }
+
   private async handleViewerCommand(ws: WebSocket, msg: Record<string, unknown>): Promise<void> {
-    const type = String(msg.type ?? "");
+    const type = typeof msg.type === "string" ? msg.type : "";
     try {
       if (type === "pli") {
         this.requestKeyframeThrottled();
@@ -852,9 +936,7 @@ export class JetKvmProxyServer {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.log(`viewer command "${type}" error: ${message}`);
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "error", message }));
-      }
+      this.sendViewerError(ws, message);
     }
   }
 
@@ -882,8 +964,37 @@ export class JetKvmProxyServer {
     }
   }
 
+  /** Whether `authority` (host and port) is an address of this proxy. */
+  private isOwnAuthority(authority: string | undefined, req: IncomingMessage): boolean {
+    if (!authority || !/^[\w.:[\]-]+$/.test(authority)) return false;
+    let url: URL;
+    try {
+      url = new URL(`http://${authority}`);
+    } catch {
+      return false;
+    }
+    if (Number(url.port || 80) !== this.actualPort) return false;
+    const hosts = ["127.0.0.1", "localhost", "::1", this.bind];
+    // On all interfaces, also the address the client connected to. DNS rebinding cannot forge an IP address.
+    if (isWildcard(this.bind)) hosts.push((req.socket.localAddress ?? "").replace(/^::ffff:/i, ""));
+    return hosts.some((host) => canonicalHost(host) === url.hostname);
+  }
+
+  /** Refuse DNS rebinding (foreign Host) and requests from other web pages (foreign Origin), token or not. */
+  private isTrustedSource(req: IncomingMessage): boolean {
+    if (!this.isOwnAuthority(req.headers.host, req)) return false;
+    const { origin } = req.headers;
+    if (origin === undefined) return true;
+    return origin.startsWith("http://") && this.isOwnAuthority(origin.slice("http://".length), req);
+  }
+
+  private isAdmin(req: IncomingMessage): boolean {
+    const bearer = /^Bearer (.*)$/.exec(req.headers.authorization ?? "")?.[1].trim();
+    return !this.adminToken || (bearer !== undefined && safeTokenEquals(this.adminToken, bearer));
+  }
+
   private isAuthorized(req: IncomingMessage, parsedUrl: URL): boolean {
-    if (!this.token) return true;
+    if (!this.token || this.isAdmin(req)) return true;
     const auth = req.headers.authorization;
     if (auth && auth.startsWith("Bearer ")) {
       if (safeTokenEquals(this.token, auth.slice("Bearer ".length).trim())) {
@@ -1006,7 +1117,10 @@ export class JetKvmProxyServer {
       const step = prev ? thumbDiffFraction(prev, next.thumb) : diff;
       const { changed, settled } = tracker.update(step, Date.now());
       if (settled) {
-        return { ...(await decodeAnnexBToPngBuffer(next.frame, vs.width, vs.height)), diff };
+        // The change may have been a new resolution.
+        const now = await currentVideoState(session, vs);
+        this.cachedVideoState = now;
+        return { ...(await decodeAnnexBToPngBuffer(next.frame, now.width, now.height)), diff };
       }
       if (changed) prev = next.thumb;
     }
@@ -1027,6 +1141,10 @@ export class JetKvmProxyServer {
   }
 
   private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.isTrustedSource(req)) {
+      sendJson(res, 403, { error: "Forbidden (the Host or Origin header is not an address of this proxy)" });
+      return;
+    }
     const parsed = this.parseRequestUrl(req);
     if (!parsed) {
       sendJson(res, 400, { error: "Bad Request (invalid URL)" });
@@ -1036,6 +1154,10 @@ export class JetKvmProxyServer {
 
     if (!this.isAuthorized(req, parsed)) {
       sendJson(res, 401, { error: "Unauthorized (missing or invalid proxy token)" });
+      return;
+    }
+    if (ADMIN_ROUTES.has(pathname) && !this.isAdmin(req)) {
+      sendJson(res, 403, { error: "Forbidden (the viewer token does not allow this)" });
       return;
     }
 
@@ -1270,30 +1392,31 @@ export class JetKvmProxyServer {
       }
 
       if (req.method === "POST" && pathname === "/api/record/start") {
-        // This writes a file, so a web page must not be able to trigger it on a proxy without a token.
-        const origin = req.headers.origin;
-        if (origin && origin !== `http://${req.headers.host}`) {
-          throw httpError(403, "Cross-origin recording request refused");
-        }
-        const body = await readJsonBody<{ outPath?: string }>(req);
+        const body = await readJsonBody<{ outPath?: string; maxDurationMs?: number }>(req);
         if (typeof body.outPath !== "string" || !body.outPath) {
           sendJson(res, 400, { error: "Missing outPath" });
           return;
         }
+        const maxDurationMs = body.maxDurationMs ?? DEFAULT_MAX_RECORDING_MS;
+        if (typeof maxDurationMs !== "number" || !(maxDurationMs > 0)) {
+          throw httpError(400, "maxDurationMs must be a positive number");
+        }
         if (this.recorder) throw httpError(409, "A recording is already in progress");
         const outPath = path.resolve(body.outPath);
-        this.recorder = new H264Recorder(outPath);
-        this.recordError = null;
-        this.session?.requestKeyframe();
+        try {
+          this.startRecorder(outPath, Math.min(maxDurationMs, MAX_TIMER_MS));
+        } catch (err) {
+          throw httpError(400, err instanceof Error ? err.message : String(err));
+        }
         sendJson(res, 200, { ok: true, outPath });
         return;
       }
 
       if (req.method === "POST" && pathname === "/api/record/stop") {
-        const recorder = this.recorder;
-        if (!recorder) throw httpError(409, this.recordError ?? "No recording is in progress");
-        this.recorder = null;
-        sendJson(res, 200, await recorder.close());
+        const stats = (await this.takeRecorder()?.close()) ?? this.endedRecording;
+        this.endedRecording = null;
+        if (!stats) throw httpError(409, this.recordError ?? "No recording is in progress");
+        sendJson(res, 200, stats);
         return;
       }
 
@@ -1314,10 +1437,9 @@ export class ProxyClient {
   private readonly baseUrl: string;
   private readonly token: string;
 
-  constructor(entry: Pick<ProxyRegistryEntry, "port" | "bind" | "token">) {
-    const connectHost = entry.bind === "0.0.0.0" || entry.bind === "::" ? "127.0.0.1" : entry.bind;
-    this.baseUrl = `http://${connectHost}:${entry.port}`;
-    this.token = entry.token;
+  constructor(entry: Pick<ProxyRegistryEntry, "port" | "bind" | "token" | "adminToken">) {
+    this.baseUrl = `http://${connectHostOf(entry.bind)}:${entry.port}`;
+    this.token = entry.adminToken ?? entry.token;
   }
 
   private headers(contentType?: string): Record<string, string> {
@@ -1527,9 +1649,16 @@ export class ProxyClient {
     return data;
   }
 
-  /** Record raw H.264 to `outPath` (relative to this process), overwriting it. */
-  async startRecording(outPath: string, timeoutMs = 5000): Promise<{ outPath: string }> {
-    return this.postJson("/api/record/start", { outPath: path.resolve(outPath) }, timeoutMs, "record start");
+  /**
+   * Record raw H.264 to `outPath` (relative to this process), which must not exist. The proxy stops by itself
+   * after `maxDurationMs` (default 10 minutes).
+   */
+  async startRecording(
+    outPath: string,
+    opts: { maxDurationMs?: number; timeoutMs?: number } = {},
+  ): Promise<{ outPath: string }> {
+    const body = { outPath: path.resolve(outPath), maxDurationMs: opts.maxDurationMs };
+    return this.postJson("/api/record/start", body, opts.timeoutMs ?? 5000, "record start");
   }
 
   async stopRecording(timeoutMs = 10_000): Promise<H264RecorderStats & { outPath: string }> {

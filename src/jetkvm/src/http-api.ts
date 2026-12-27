@@ -10,6 +10,10 @@ import { normalizeBaseUrl } from "./session.js";
 export const MINI_API_MAX_BODY_BYTES = 64 * 1024;
 /** JSON-RPC error while a person has used the input devices in the last 5 seconds. */
 export const ERR_PERSON_CONTROL = -32005;
+/** JSON-RPC error when the role of the API token does not allow the method. */
+export const ERR_TOKEN_ROLE = -32002;
+/** A person can interrupt these midway, so running them again would repeat the input already typed. */
+const NOT_REPEATABLE = new Set(["runKeyboardMacro"]);
 
 const SCREENSHOT_MAX_W = 1280;
 const SCREENSHOT_MAX_H = 720;
@@ -38,7 +42,7 @@ export interface HttpApiClientOptions {
   /** Per HTTP attempt; time spent queued or backing off is not counted. Default 10000. */
   timeoutMs?: number;
   maxBodyBytes?: number;
-  /** Retry while a person has control (the device did not run the call). Default true. */
+  /** Retry while a person has control, except for keyboard macros, which may have run in part. Default true. */
   retryOnBusy?: boolean;
   maxBusyRetries?: number;
   busyRetryDelayMs?: number;
@@ -105,7 +109,8 @@ export class JetKvmHttpApiClient {
   }
 
   async #rpcWithRetry(method: string, body: string, timeoutMs: number): Promise<unknown> {
-    const retries = this.#opts.retryOnBusy ? this.#opts.maxBusyRetries : 0;
+    const repeatable = !NOT_REPEATABLE.has(method);
+    const retries = this.#opts.retryOnBusy && repeatable ? this.#opts.maxBusyRetries : 0;
     for (let attempt = 0; ; attempt++) {
       const { res, data } = await this.#request(`RPC ${method}`, "/api/rpc", timeoutMs, {
         method: "POST",
@@ -121,12 +126,21 @@ export class JetKvmHttpApiClient {
         }
         throw new JetKvmRpcError(
           `RPC ${method} was refused (${ERR_PERSON_CONTROL}) after ${attempt + 1} attempt(s): a person is using ` +
-            "the keyboard or mouse. Try again once they have been idle for 5 seconds.",
+            "the keyboard or mouse. " +
+            (repeatable
+              ? "Try again once they have been idle for 5 seconds."
+              : "Part of the input may have been typed, so check the screen before you send it again."),
           ERR_PERSON_CONTROL,
         );
       }
       if (error) {
-        const detail = error.data === undefined ? "" : ` (${JSON.stringify(error.data)})`;
+        const detail =
+          (error.data === undefined ? "" : ` (${JSON.stringify(error.data)})`) +
+          (error.code === ERR_TOKEN_ROLE
+            ? ". The role of the API token does not allow this call: `view` tokens read state and take screenshots, " +
+              "`control` tokens also wake, mount media and switch the jiggler, and `admin` tokens also change " +
+              "settings and storage. Use a token with a higher role, or no token but the device password (WebRTC)"
+            : "");
         throw new JetKvmRpcError(
           this.#redact(`RPC ${method} failed (${error.code}): ${error.message ?? "unknown error"}${detail}`),
           error.code,
@@ -138,6 +152,7 @@ export class JetKvmHttpApiClient {
     }
   }
 
+  /** `region` is in pixels of the full screenshot, which is smaller than the screen above 1280x720. */
   async screenshot(
     opts: { region?: { x: number; y: number; w: number; h: number }; timeoutMs?: number } = {},
   ): Promise<{ jpeg: Buffer; contentType: string; warning?: string }> {
@@ -159,17 +174,23 @@ export class JetKvmHttpApiClient {
       opts.timeoutMs ?? this.#opts.timeoutMs,
       { method: "GET" },
     );
-    if (!res.ok) throw this.#httpError("Screenshot", res, data);
+    if (!res.ok) {
+      const err = this.#httpError("Screenshot", res, data);
+      if (region && res.status === 400) {
+        err.message += ". The region must lie inside the full screenshot, in its pixels (about 1200x670 for a 1080p screen)";
+      }
+      throw err;
+    }
     if (data[0] !== 0xff || data[1] !== 0xd8) throw new Error("Screenshot response is not a JPEG");
 
     const result = { jpeg: data, contentType: res.headers.get("content-type") ?? "image/jpeg" };
-    if (region && region.w <= SCREENSHOT_MAX_W && region.h <= SCREENSHOT_MAX_H) return result;
+    if (region) return result;
     return {
       ...result,
       warning:
         `Mini screenshots are capped at ${SCREENSHOT_MAX_W}x${SCREENSHOT_MAX_H}; larger sources are scaled in 1/8 ` +
-        "steps, which can cut up to 14px off the right and bottom edges. Request a region of at most " +
-        `${SCREENSHOT_MAX_W}x${SCREENSHOT_MAX_H} for a lossless 1:1 crop.`,
+        "steps (1080p to about 1200x670), which can cut up to 14px off the right and bottom edges. A region uses " +
+        "the pixels of this scaled image and adds no detail; capture without the HTTP API for native resolution.",
     };
   }
 

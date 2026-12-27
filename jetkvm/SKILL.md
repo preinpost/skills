@@ -17,25 +17,41 @@ Principles, in order of preference:
 
 ## Setup and Credentials
 
-Let `SKILL_DIR` be the directory containing this file. Shells do not keep state between calls, so define this helper at the start of each command. All examples here and in the references use it:
+Let `SKILL_DIR` be the directory containing this file. Shells do not keep state between calls, so define **one** of these helpers at the start of each command. All examples here and in the references use `jk`:
 
 ```bash
-jk() { JKVM_PASSWORD_FILE="$SECRET_FILE" node "$SKILL_DIR/scripts/jetkvm.mjs" --host "$HOST" "$@"; }
+# By address. Do not name the variable HOST: zsh sets that to this computer's name.
+JK_URL="http://192.168.0.50"
+jk() { JKVM_PASSWORD_FILE="$SECRET_FILE" node "$SKILL_DIR/scripts/jetkvm.mjs" --host "$JK_URL" "$@"; }
 ```
 
-PowerShell: `$env:JKVM_PASSWORD_FILE = $SECRET_FILE; node "$SKILL_DIR\scripts\jetkvm.mjs" --host $HOST_URL snap "$env:TEMP\jetkvm-latest.png"`
+```bash
+# By device profile, which supplies the address and the password file
+JK_DEVICE="lab"
+jk() { node "$SKILL_DIR/scripts/jetkvm.mjs" --device "$JK_DEVICE" "$@"; }
+```
+
+PowerShell: `$env:JKVM_PASSWORD_FILE = $SECRET_FILE; node "$SKILL_DIR\scripts\jetkvm.mjs" --host $JK_URL snap "$env:TEMP\jetkvm-latest.png"`
 
 1. If no profile exists (`device list`) and the user gave no URL, ask for it (LAN IP or e.g. `http://jetkvm-xxxx.tailXXXX.ts.net`).
 2. Probe with `jk status`. It needs no login and interrupts nobody.
 3. If a command fails with 401, call **`request_secret`** with **`delivery: "file"`** and pass the returned path as `JKVM_PASSWORD_FILE`. Never ask for a password in chat, put one in arguments, print it, or save it to a file yourself.
 4. If the user has an API token, pass its file as `JKVM_TOKEN_FILE`. `info`, `display`, `media`, `wake`, `wol`, `jiggler`, `rpc` and `snap --http` can use it without opening WebRTC. Keyboard, mouse, video and `media upload` still need the password, if the device has one.
 
+   | Token role | Allows (each role includes the ones above it) |
+   |---|---|
+   | `view` | `info`, `snap --http`, `status` (which needs no token at all) |
+   | `control` | `wake`, `jiggler on\|off`, `wol send`, `media mount-url\|unmount\|mount-storage` |
+   | `admin` | `display`, `jiggler config`, `wol set`, `media upload\|delete` |
+
+   Error `-32002` means that the role is too low. Ask the user for a token with a higher role, or leave the token out and use the password.
+
 **Several devices.** `device add NAME --host URL --os windows --password-file PATH --default` stores metadata and *paths* only, never a password or token. The files must be ones the user manages; `request_secret` files are temporary. Then use `--device NAME` instead of `--host`.
 
-- `--device NAME` outranks `JKVM_HOST`.
-- With only `JKVM_DEVICE` set, a different `--host` ignores that profile and never receives its credentials.
-- `--device NAME --host URL` means "this device at another address": it **does** send the profile's credentials to that URL.
-- Do not set `JKVM_DEVICE` and `JKVM_HOST` to different machines. The `--host` protection does not cover that combination.
+- A profile applies only to its own address, so its credentials never go to another one.
+- `--device NAME` outranks `JKVM_HOST`. Together with a `--host` that is not the profile's address it is an error (exit code 2).
+- If only `JKVM_DEVICE` names the profile, a different `--host` or `JKVM_HOST` wins, and the whole profile is ignored: credentials, device ID, OS and layout.
+- For another address of the same device (VPN, `.local`), add a second profile with the same `--device-id`.
 
 ## Core Loop: Observe → Act → Verify
 
@@ -50,6 +66,7 @@ PowerShell: `$env:JKVM_PASSWORD_FILE = $SECRET_FILE; node "$SKILL_DIR\scripts\je
    jk key ctrl+c
    jk mouse click 960 540
    ```
+   With `snap --http --region`, the numbers are pixels of the full `snap --http` image, which is scaled down (about 1200x670 for a 1080p screen), not of the screen. Take the full image first, and never use its coordinates for `mouse`.
 3. **Verify**: capture again, or wait for a slow operation.
    ```bash
    jk wait "$AFTER" -t 60s --area bottom --settle 2s
@@ -65,7 +82,7 @@ PowerShell: `$env:JKVM_PASSWORD_FILE = $SECRET_FILE; node "$SKILL_DIR\scripts\je
 | Korean in a GUI without a shell (login form, search box) | `type-ko`: types through the target's own 2-beolsik IME |
 | Send a script or a file of some KB, any OS | `push`: types it, verified by SHA-256 on the target |
 | Read a log or config exactly | `pull-text emit` → read the screen → `pull-text verify` |
-| Receive a binary, or more than a few screens of text | `pull-optical`: 2D barcode frames, checked and re-requested automatically |
+| Receive a binary, or more than a few screens of text | `pull-optical`: 2D barcode frames, checked by CRC32 and re-requested automatically. At the end, compare the `sha256=` on the sender's screen with the CLI's `sha256` |
 | Payload too large to type, and USB media is allowed | `media push FILE_OR_DIR`: serves it as an ISO |
 | Boot from an `.iso`/`.img` | `media upload` + `media mount-storage`, or `media mount-url`. **Not** `media push`, which wraps the image as a file inside another ISO |
 | BIOS or installer that ignores absolute mouse positions | `key`, or `mouse rel` |
@@ -85,7 +102,7 @@ JetKVM accepts **one WebRTC session at a time**.
   ```bash
   jk serve
   ```
-  It prints one JSON line with `url` and `port`. Later commands for the same device find it automatically. Give the user the URL, or open it in T3 Code's Preview panel. The URL contains an access token, so share it only with the user.
+  It prints one JSON line with `url` and `port`. Later commands for the same device find it automatically. Give the user the URL, or open it in T3 Code's Preview panel. The URL contains an access token, so share it only with the user. Open it exactly as printed: other host names or ports are refused.
 - `serve status`, `serve control agent|user`, `serve stop`. It exits by itself after 30 minutes without viewers or activity (`--idle-timeout`).
 - **`cancel`** stops running keyboard input at once. Through the proxy it also drops queued input; without one it does not wait for the device lock.
 

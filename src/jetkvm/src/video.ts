@@ -694,9 +694,15 @@ export class H264Recorder {
   private firstMs = 0;
   private lastMs = 0;
 
+  /** Creates `outPath`, which must not exist yet. */
   constructor(outPath: string) {
     this.outPath = outPath;
-    this.fd = fs.openSync(outPath, "w");
+    try {
+      this.fd = fs.openSync(outPath, "wx");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      throw new Error(`The recording file already exists and is not overwritten: ${outPath}`);
+    }
   }
 
   /** Returns whether the unit was written. */
