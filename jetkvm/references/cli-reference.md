@@ -27,9 +27,11 @@ They may stand before or after the command, but not after `--`.
 
 | Role | Commands |
 |---|---|
-| `view` | `info`, `snap --http`, `status` (needs no token) |
+| `view` | `info` (except `getUsbDevices`, see below), `snap --http`, `status` (needs no token) |
 | `control` | `wake`, `jiggler on\|off`, `wol send`, `media mount-url\|unmount\|mount-storage` |
 | `admin` | `display`, `jiggler config`, `wol set`, `media upload\|delete` |
+
+`info` works with any role, but its `getUsbDevices` field needs `admin`. With a `view` or `control` token the command still succeeds, and only that field is `{error}`.
 
 A call above the token's role fails with `-32002`. Use a token with a higher role, or no token but the device password, which goes over WebRTC. `media upload` always needs the password too, if the device has one.
 
@@ -61,7 +63,7 @@ A profile applies only to its own address (compared as URLs, so letter case, a d
 | `status` | HTTP probe of `/device/status`. No login; does not disconnect a session |
 | `info` | JSON with device ID, version, capabilities, video, USB, layout, target system, LED and virtual media state. Fields missing in the firmware are `null` or `{error}` |
 | `snap [out.png]` | PNG at native resolution (default `<tmpdir>/jetkvm-latest.png`). Prints `<path> <W>x<H>`. Alias `snapshot`; also `-o PATH` |
-| `snap --http [--region X,Y,W,H] [out.jpg]` | JPEG through `GET /api/screenshot`; needs a token (default `<tmpdir>/jetkvm-latest.jpg`). The region is in pixels of the **full `snap --http` image**, which is scaled down (about 1200x670 for a 1080p screen), and must be at least 32x32; outside the image it fails with HTTP 400. See [Mini limits](airgap-patterns.md#8-jetkvm-mini-0525--0526) |
+| `snap --http [--region X,Y,W,H] [out.jpg]` | JPEG through `GET /api/screenshot`; needs a token (default `<tmpdir>/jetkvm-latest.jpg`). The region is in pixels of the **full `snap --http` image**, which is scaled down (about 1200x670 for a 1080p screen), and must be at least 32x32; outside the image it fails with HTTP 400. It is captured again from the original frame, so a smaller region shows more detail and the JPEG can be larger than `W,H`. Do not use its pixels for `mouse`. See [Mini limits](airgap-patterns.md#8-jetkvm-mini-0525--0526) |
 | `crop <in.png> <out.png> <area>` | Local PNG crop, no connection |
 | `wait [out.png] [flags]` | Wait for the screen to change, then save a PNG (default `<tmpdir>/jetkvm-wait.png`). Alias `wait-screen`; also `-o PATH` |
 | `record -o out.h264\|out.mp4 [flags]` | Record the H.264 stream without transcoding. Ctrl-C ends it early and keeps the file |

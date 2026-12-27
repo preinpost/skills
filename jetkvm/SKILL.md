@@ -40,9 +40,11 @@ PowerShell: `$env:JKVM_PASSWORD_FILE = $SECRET_FILE; node "$SKILL_DIR\scripts\je
 
    | Token role | Allows (each role includes the ones above it) |
    |---|---|
-   | `view` | `info`, `snap --http`, `status` (which needs no token at all) |
+   | `view` | `info` (except `getUsbDevices`, see below), `snap --http`, `status` (which needs no token at all) |
    | `control` | `wake`, `jiggler on\|off`, `wol send`, `media mount-url\|unmount\|mount-storage` |
    | `admin` | `display`, `jiggler config`, `wol set`, `media upload\|delete` |
+
+   `info` works with any role, but its `getUsbDevices` field needs `admin`. With a `view` or `control` token the command still succeeds, and only that field is `{error}`.
 
    Error `-32002` means that the role is too low. Ask the user for a token with a higher role, or leave the token out and use the password.
 
@@ -66,7 +68,7 @@ PowerShell: `$env:JKVM_PASSWORD_FILE = $SECRET_FILE; node "$SKILL_DIR\scripts\je
    jk key ctrl+c
    jk mouse click 960 540
    ```
-   With `snap --http --region`, the numbers are pixels of the full `snap --http` image, which is scaled down (about 1200x670 for a 1080p screen), not of the screen. Take the full image first, and never use its coordinates for `mouse`.
+   With `snap --http --region`, the numbers are pixels of the full `snap --http` image, which is scaled down (about 1200x670 for a 1080p screen), not of the screen. Take the full image first. The region is captured again from the original frame, so a smaller one shows more detail and its image can be larger than the requested `W,H`. Never use pixels of either image for `mouse`.
 3. **Verify**: capture again, or wait for a slow operation.
    ```bash
    jk wait "$AFTER" -t 60s --area bottom --settle 2s

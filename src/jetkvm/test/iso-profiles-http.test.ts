@@ -628,6 +628,8 @@ describe("HTTP API client", () => {
     const { warning = "" } = await client.screenshot();
     assert.match(warning, /14px/);
     assert.match(warning, /pixels of this scaled image/);
+    assert.match(warning, /smaller one shows more detail/);
+    assert.match(warning, /larger than the requested size.*mouse coordinates/);
     assert.doesNotMatch(warning, /lossless|1:1/);
     await assert.rejects(client.screenshot({ region: { x: 0, y: 360, w: 1280, h: 720 } }), /HTTP 400.*inside the full screenshot/);
     assert.deepEqual(urls, [

@@ -293,7 +293,9 @@ jk wol send aa:bb:cc:dd:ee:ff        # needs Wake-on-LAN in the BIOS and OS, and
   jk snap --http /tmp/full.jpg                              # prints e.g. /tmp/full.jpg 1200x670
   jk snap --http --region 0,220,800,450 /tmp/part.jpg       # lower left part of that image
   ```
-  A region adds no detail. To read small text, use plain `snap` and `crop`, which work at native resolution.
+  The device does not enlarge the scaled image: it captures the region again from the original HDMI frame, at the highest scale that fits 1280x720. So a **smaller region shows more detail**, which helps with small text. The JPEG can be larger than the requested `W,H`: the 800x450 region above comes out at about 1280x720, the native resolution of a 1080p screen.
+
+  Never use pixels of a `snap --http` image, full or region, as `mouse` coordinates. Take those from a plain `snap`, which has the size of the screen.
 - **Storage** needs a TF (microSD) card. Without one, `media upload`, `mount-storage` and `download` do not work; `media push` and `mount-url` do not need it.
 - **Wi-Fi model (Mini W)**: video pauses during `media upload`. Do not take that for a lost connection.
 - **Not supported**: ATX and DC power control, CDC-ACM serial, a shell on the device.

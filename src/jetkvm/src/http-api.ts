@@ -152,7 +152,10 @@ export class JetKvmHttpApiClient {
     }
   }
 
-  /** `region` is in pixels of the full screenshot, which is smaller than the screen above 1280x720. */
+  /**
+   * `region` is in pixels of the full screenshot, which is smaller than the screen above 1280x720.
+   * The device captures that part again from the source, so the JPEG can be larger than `w`x`h`.
+   */
   async screenshot(
     opts: { region?: { x: number; y: number; w: number; h: number }; timeoutMs?: number } = {},
   ): Promise<{ jpeg: Buffer; contentType: string; warning?: string }> {
@@ -189,8 +192,9 @@ export class JetKvmHttpApiClient {
       ...result,
       warning:
         `Mini screenshots are capped at ${SCREENSHOT_MAX_W}x${SCREENSHOT_MAX_H}; larger sources are scaled in 1/8 ` +
-        "steps (1080p to about 1200x670), which can cut up to 14px off the right and bottom edges. A region uses " +
-        "the pixels of this scaled image and adds no detail; capture without the HTTP API for native resolution.",
+        "steps (1080p to about 1200x670), which can cut up to 14px off the right and bottom edges. A region is " +
+        "given in pixels of this scaled image but captured again from the source: a smaller one shows more detail, " +
+        "and its JPEG can be larger than the requested size. Do not use pixels of either image as mouse coordinates.",
     };
   }
 
