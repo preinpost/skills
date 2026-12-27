@@ -7,14 +7,23 @@ const { EventEmitter } = require("node:events");
 const { spawnSync } = require("node:child_process");
 
 const {
+  stripAnsi,
   displayWidth,
+  visibleWidth,
   formatSkillBadge,
   inspectSkillStates,
+  inspectInteractiveSummary,
   select,
+  input,
+  repoUrls,
+  fetchRepoAsync,
   hashDir,
   loadRegistry,
   saveRegistry,
   listSkills,
+  listInstalled,
+  runInteractive,
+  sync,
 } = require("../bin/install.js");
 
 const BIN = path.resolve(__dirname, "../bin/install.js");
@@ -59,21 +68,18 @@ function registerCopy(base, name, dest, hash, priv = false) {
   saveRegistry(registry);
 }
 
-function stripAnsi(s) {
-  return s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
-}
-
-async function runSelect(question, items, opts, keys) {
+async function withFakeTTY(fn, { keys = [], steps = null } = {}) {
   const origStdout = process.stdout;
   const origStdin = process.stdin;
-
+  const origLog = console.log;
+  const logs = [];
   const chunks = [];
-  const fakeOut = {
-    isTTY: true,
-    write(chunk) {
-      chunks.push(String(chunk));
-      return true;
-    },
+
+  const fakeOut = new EventEmitter();
+  fakeOut.isTTY = true;
+  fakeOut.write = (chunk) => {
+    chunks.push(String(chunk));
+    return true;
   };
 
   const fakeIn = new EventEmitter();
@@ -87,20 +93,117 @@ async function runSelect(question, items, opts, keys) {
 
   Object.defineProperty(process, "stdout", { value: fakeOut, configurable: true });
   Object.defineProperty(process, "stdin", { value: fakeIn, configurable: true });
+  console.log = (...args) => {
+    const line = args.map(String).join(" ") + "\n";
+    logs.push(line);
+    chunks.push(line);
+  };
 
   try {
-    const promise = select(question, items, opts);
-    // Allow initial render
+    const promise = Promise.resolve().then(fn);
+    promise.catch(() => {});
     await new Promise((r) => setImmediate(r));
-    for (const key of keys) {
-      fakeIn.emit("keypress", "", key);
-      await new Promise((r) => setImmediate(r));
+    if (steps) {
+      for (const s of steps) {
+        if (typeof s === "string") {
+          for (const ch of s) fakeIn.emit("data", Buffer.from(ch));
+          fakeIn.emit("data", Buffer.from("\r"));
+        } else {
+          fakeIn.emit("keypress", "", s);
+        }
+        await new Promise((r) => setImmediate(r));
+      }
+    } else {
+      for (const key of keys) {
+        fakeIn.emit("keypress", "", key);
+        await new Promise((r) => setImmediate(r));
+      }
     }
     const result = await promise;
-    return { result, output: chunks.join(""), frames: chunks };
+    return { result, output: chunks.join(""), frames: chunks, logs: logs.join("") };
   } finally {
+    console.log = origLog;
     Object.defineProperty(process, "stdout", { value: origStdout, configurable: true });
     Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
+  }
+}
+
+async function runSelect(question, items, opts, keys) {
+  return withFakeTTY(() => select(question, items, opts), { keys });
+}
+
+function runGit(cwd, args, env = {}) {
+  const r = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+      ...env,
+    },
+  });
+  assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr || r.stdout}`);
+  return (r.stdout || "").trim();
+}
+
+function createBareRepoWithSkills(tmp, skills) {
+  const bare = path.join(tmp, "remote.git");
+  const work = path.join(tmp, "remote-work");
+  fs.mkdirSync(bare, { recursive: true });
+  fs.mkdirSync(work, { recursive: true });
+  runGit(bare, ["init", "--bare", "-b", "main"]);
+  runGit(work, ["init", "-b", "main"]);
+  runGit(work, ["remote", "add", "origin", bare]);
+  for (const [name, content] of Object.entries(skills)) {
+    writeSkill(work, name, content);
+  }
+  runGit(work, ["add", "-A"]);
+  runGit(work, ["commit", "-q", "-m", "initial"]);
+  runGit(work, ["push", "-q", "-u", "origin", "main"]);
+  return { bare, work };
+}
+
+function loadInstallWithEnv(overrides) {
+  const modPath = require.resolve("../bin/install.js");
+  const prev = {};
+  for (const [k, v] of Object.entries(overrides)) {
+    prev[k] = process.env[k];
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  delete require.cache[modPath];
+  try {
+    return require(modPath);
+  } finally {
+    delete require.cache[modPath];
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+async function withEnvAsync(cwd, home, extraEnv, fn) {
+  const prevCwd = process.cwd();
+  const prevEnv = {};
+  const merged = { HOME: home, ...extraEnv };
+  for (const [k, v] of Object.entries(merged)) {
+    prevEnv[k] = process.env[k];
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  process.chdir(cwd);
+  try {
+    return await fn();
+  } finally {
+    process.chdir(prevCwd);
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
   }
 }
 
@@ -307,6 +410,409 @@ test("select handles 'a' toggle all, allowEmpty=false validation, and badge-free
   assert.equal(stripAnsi(cleared.output.trimEnd().split("\n").at(-1)), "✔ 옵션 없음");
 });
 
+test("select aligns hints when mixed with badges and omits trailing spaces without hint", async () => {
+  const items = [
+    { label: "설치", badge: "", hint: "공개/비공개 스킬 골라서 설치" },
+    { label: "업데이트", badge: "\x1b[33m↑ 2개\x1b[0m", hint: "설치된 스킬 중 바뀐 것만 반영" },
+    { label: "동기화", badge: "\x1b[31m! 12개\x1b[0m", hint: "로컬 수정 내용을 원본 레포에 커밋·푸시" },
+    { label: "배지없음", badge: "" },
+    { label: "힌트없음", badge: "\x1b[2m최신\x1b[0m" },
+  ];
+  const { frames } = await runSelect("무엇을 할까요?", items, {}, [{ name: "return" }]);
+  const plainLines = stripAnsi(frames[0]).trimEnd().split("\n").slice(1);
+  const col0 = visibleWidth(plainLines[0].slice(0, plainLines[0].indexOf("공개/비공개")));
+  const col1 = visibleWidth(plainLines[1].slice(0, plainLines[1].indexOf("설치된 스킬")));
+  const col2 = visibleWidth(plainLines[2].slice(0, plainLines[2].indexOf("로컬 수정")));
+  assert.equal(col0, col1);
+  assert.equal(col1, col2);
+  assert.equal(plainLines[3], "  배지없음");
+  assert.equal(plainLines[4], "  힌트없음  최신");
+});
+
+test("input returns defaultValue on empty Enter and trims custom text", async () => {
+  const emptyRes = await withFakeTTY(
+    () => input("커밋 메시지", { defaultValue: "default-msg", hint: "Enter: default-msg" }),
+    { steps: [""] },
+  );
+  assert.equal(emptyRes.result, "default-msg");
+  assert.match(stripAnsi(emptyRes.output), /✔ 커밋 메시지 default-msg/);
+
+  const emptyNoDefault = await withFakeTTY(
+    () => input("커밋 메시지", { defaultValue: "", hint: "Enter: sync: foo (host)" }),
+    { steps: [""] },
+  );
+  assert.equal(emptyNoDefault.result, "");
+  assert.match(stripAnsi(emptyNoDefault.output), /✔ 커밋 메시지 sync: foo \(host\)/);
+
+  const customRes = await withFakeTTY(
+    () => input("커밋 메시지", { defaultValue: "", hint: "Enter: sync: foo (host)" }),
+    { steps: ["  my custom msg  "] },
+  );
+  assert.equal(customRes.result, "my custom msg");
+  assert.match(stripAnsi(customRes.output), /✔ 커밋 메시지 my custom msg/);
+});
+
+test("repoUrls preserves explicit paths/URLs and owner/repo order", () => {
+  assert.deepEqual(repoUrls("/tmp/bare.git"), ["/tmp/bare.git"]);
+  assert.deepEqual(repoUrls("./local-repo"), ["./local-repo"]);
+  assert.deepEqual(repoUrls("file:///tmp/bare.git", { preferSsh: true }), ["file:///tmp/bare.git"]);
+  assert.deepEqual(repoUrls("https://example.com/a/b.git"), ["https://example.com/a/b.git"]);
+  assert.deepEqual(repoUrls("git@example.com:a/b.git"), ["git@example.com:a/b.git"]);
+  assert.deepEqual(repoUrls("owner/repo"), [
+    "https://github.com/owner/repo.git",
+    "git@github.com:owner/repo.git",
+  ]);
+  assert.deepEqual(repoUrls("owner/repo", { preferSsh: true }), [
+    "git@github.com:owner/repo.git",
+    "https://github.com/owner/repo.git",
+  ]);
+});
+
+test("runInteractive renders 6 actions with status badges and handles update, list, remove", async (t) => {
+  const tmp = makeTmpDir("skills-tui-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const repo = path.join(tmp, "repo");
+  const oldRepo = path.join(tmp, "old-repo");
+  const cwd = path.join(tmp, "project");
+  const home = path.join(tmp, "home");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  writeSkill(repo, "alpha-outdated", "v2");
+  const sMod = writeSkill(repo, "beta-modified", "v1");
+  const sLat = writeSkill(repo, "gamma-latest", "v1");
+  const oldAlpha = writeSkill(oldRepo, "alpha-outdated", "v1");
+
+  // alpha-outdated installed globally in claude (v1, source is v2)
+  const alphaDest = path.join(home, ".claude/skills", "alpha-outdated");
+  fs.cpSync(oldAlpha, alphaDest, { recursive: true });
+  registerCopy(home, "alpha-outdated", alphaDest, hashDir(oldAlpha));
+
+  // beta-modified installed globally in claude and edited locally
+  const betaDest = path.join(home, ".claude/skills", "beta-modified");
+  fs.cpSync(sMod, betaDest, { recursive: true });
+  registerCopy(home, "beta-modified", betaDest, hashDir(sMod));
+  fs.writeFileSync(path.join(betaDest, "SKILL.md"), "local-edit");
+
+  // gamma-latest installed globally in claude and up to date
+  const gammaDest = path.join(home, ".claude/skills", "gamma-latest");
+  fs.cpSync(sLat, gammaDest, { recursive: true });
+  registerCopy(home, "gamma-latest", gammaDest, hashDir(sLat));
+
+  // untracked local skill in home pi
+  writeSkill(path.join(home, ".pi/agent/skills"), "local-new", "new");
+
+  const available = listSkills([{ root: repo, private: false }]);
+  const opts = { skills: [], agents: ["claude", "agents"], global: false, explicitAgents: false, force: false, private: false };
+
+  await withEnvAsync(cwd, home, {}, async () => {
+    const summary = inspectInteractiveSummary(opts, available);
+    assert.equal(summary.outdatedCount, 1);
+    assert.equal(summary.modifiedCount, 1);
+    assert.equal(summary.installedCount, 3);
+    assert.equal(summary.untrackedCount, 1);
+
+    // 1) Update branch: menu shows 6 actions + badges, then down->enter enters update checklist (default all checked), enter updates alpha only
+    const upd = await withFakeTTY(() => runInteractive({ ...opts }, available, { privateChecked: true }), {
+      steps: [{ name: "down" }, { name: "return" }, { name: "return" }],
+    });
+    const firstMenu = stripAnsi(upd.frames[0]);
+    for (const label of ["설치", "업데이트", "동기화", "추가", "삭제", "목록"]) {
+      assert.ok(firstMenu.includes(label), `menu missing ${label}: ${firstMenu}`);
+    }
+    assert.match(firstMenu, /업데이트\s+↑ 1개/);
+    assert.match(firstMenu, /동기화\s+! 1개/);
+    assert.match(firstMenu, /추가\s+\+ 1개/);
+    assert.match(firstMenu, /목록\s+3개/);
+    assert.match(upd.logs, /로컬 수정된 스킬 1개는 보호됩니다/);
+    assert.equal(fs.readFileSync(path.join(alphaDest, "SKILL.md"), "utf8"), "v2");
+    assert.equal(fs.readFileSync(path.join(betaDest, "SKILL.md"), "utf8"), "local-edit");
+
+    // 2) List branch: with available shows 업데이트 가능 for outdated copy, CLI list (available=null) shows hash only
+    const oldAlpha2 = writeSkill(oldRepo, "alpha-outdated", "v1");
+    fs.cpSync(oldAlpha2, alphaDest, { recursive: true });
+    registerCopy(home, "alpha-outdated", alphaDest, hashDir(oldAlpha2));
+    const listTui = await withFakeTTY(() => runInteractive({ ...opts }, available, { privateChecked: true }), {
+      steps: [
+        { name: "down" },
+        { name: "down" },
+        { name: "down" },
+        { name: "down" },
+        { name: "down" },
+        { name: "return" },
+      ],
+    });
+    assert.match(listTui.logs, /alpha-outdated[\s\S]*업데이트 가능/);
+    assert.match(listTui.logs, /beta-modified[\s\S]*로컬 수정됨/);
+
+    const listCli = await withFakeTTY(() => listInstalled({ ...opts }), {});
+    assert.doesNotMatch(listCli.logs, /업데이트 가능/);
+    assert.match(listCli.logs, new RegExp(`alpha-outdated[\\s\\S]*${hashDir(oldAlpha2)}`));
+
+    // 3) Remove branch: select gamma-latest (index 2) and delete it
+    const rem = await withFakeTTY(() => runInteractive({ ...opts }, available, { privateChecked: true }), {
+      steps: [
+        { name: "down" },
+        { name: "down" },
+        { name: "down" },
+        { name: "down" },
+        { name: "return" },
+        { name: "down" },
+        { name: "down" },
+        { name: "space" },
+        { name: "return" },
+      ],
+    });
+    assert.equal(fs.existsSync(gammaDest), false);
+    assert.equal(loadRegistry(home).skills.has(path.resolve(gammaDest)), false);
+    assert.match(rem.logs, /gamma-latest/);
+    assert.equal(fs.existsSync(betaDest), true);
+  });
+});
+
+test("runInteractive sync branch pushes with default and custom commit messages", async (t) => {
+  const tmp = makeTmpDir("skills-tui-sync-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const { bare, work } = createBareRepoWithSkills(tmp, {
+    "sync-a": "v1",
+    "sync-b": "v1",
+  });
+  const cwd = path.join(tmp, "project");
+  const home = path.join(tmp, "home");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const destA = path.join(home, ".claude/skills", "sync-a");
+  const destACopy = path.join(home, ".agents/skills", "sync-a");
+  const destB = path.join(home, ".claude/skills", "sync-b");
+  fs.cpSync(path.join(work, "sync-a"), destA, { recursive: true });
+  fs.cpSync(path.join(work, "sync-a"), destACopy, { recursive: true });
+  fs.cpSync(path.join(work, "sync-b"), destB, { recursive: true });
+  const hashA1 = hashDir(destA);
+  const hashB1 = hashDir(destB);
+  registerCopy(home, "sync-a", destA, hashA1);
+  registerCopy(home, "sync-a", destACopy, hashA1);
+  registerCopy(home, "sync-b", destB, hashB1);
+
+  fs.writeFileSync(path.join(destA, "SKILL.md"), "v2-a");
+  fs.writeFileSync(path.join(destB, "SKILL.md"), "v2-b");
+
+  const mod = loadInstallWithEnv({ SKILLS_PUBLIC_REPO: bare });
+  const available = mod.listSkills([{ root: work, private: false }]);
+  const opts = { skills: [], agents: ["claude", "agents"], global: false, explicitAgents: false, force: false, private: false };
+
+  await withEnvAsync(
+    cwd,
+    home,
+    {
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    },
+    async () => {
+      // First: select sync-a only (uncheck sync-b), press Enter for default commit message
+      await withFakeTTY(() => mod.runInteractive({ ...opts }, available, { privateChecked: true }), {
+        steps: [
+          { name: "down" },
+          { name: "down" },
+          { name: "return" },
+          { name: "down" },
+          { name: "space" },
+          { name: "return" },
+          "",
+        ],
+      });
+      assert.equal(fs.readFileSync(path.join(destACopy, "SKILL.md"), "utf8"), "v2-a");
+      assert.equal(loadRegistry(home).skills.get(path.resolve(destA)).hash, hashDir(destA));
+      assert.equal(loadRegistry(home).skills.get(path.resolve(destACopy)).hash, hashDir(destA));
+      const log1 = runGit(bare, ["log", "-1", "--format=%s"]);
+      assert.match(log1, /^sync: sync-a \(.+\)$/);
+
+      // Second: sync-b with custom commit message
+      await withFakeTTY(() => mod.runInteractive({ ...opts }, available, { privateChecked: true }), {
+        steps: [{ name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, "custom: sync-b"],
+      });
+      const log2 = runGit(bare, ["log", "-1", "--format=%s"]);
+      assert.equal(log2, "custom: sync-b");
+    },
+  );
+});
+
+test("sync blocks overwrite on stale ROOT conflict without --force and allows with --force", async (t) => {
+  const tmp = makeTmpDir("skills-stale-sync-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const { bare, work } = createBareRepoWithSkills(tmp, { "my-skill": "v1" });
+  const staleRoot = path.join(tmp, "stale-root");
+  fs.cpSync(path.join(work, "my-skill"), path.join(staleRoot, "my-skill"), { recursive: true });
+
+  const cwd = path.join(tmp, "project");
+  const home = path.join(tmp, "home");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const dest = path.join(home, ".claude/skills", "my-skill");
+  fs.cpSync(path.join(work, "my-skill"), dest, { recursive: true });
+  const v1Hash = hashDir(dest);
+  registerCopy(home, "my-skill", dest, v1Hash);
+
+  // Advance remote ahead of staleRoot
+  fs.writeFileSync(path.join(work, "my-skill", "SKILL.md"), "v2-remote");
+  runGit(work, ["add", "-A"]);
+  runGit(work, ["commit", "-q", "-m", "remote v2"]);
+  runGit(work, ["push", "-q", "origin", "main"]);
+  const headBefore = runGit(bare, ["rev-parse", "HEAD"]);
+
+  // Local edit on top of v1
+  fs.writeFileSync(path.join(dest, "SKILL.md"), "v2-local");
+
+  const mod = loadInstallWithEnv({ SKILLS_PUBLIC_REPO: bare });
+  const staleAvailable = mod.listSkills([{ root: staleRoot, private: false }]);
+
+  await withEnvAsync(
+    cwd,
+    home,
+    {
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    },
+    async () => {
+      // Without --force: must detect remote conflict and NOT push
+      const blocked = await withFakeTTY(
+        () =>
+          mod.sync(
+            { skills: [], agents: ["claude", "agents"], global: false, explicitAgents: false, force: false, check: false },
+            staleAvailable,
+          ),
+        {},
+      );
+      assert.match(blocked.logs, /원격 레포가 설치 이후 바뀜/);
+      assert.equal(runGit(bare, ["rev-parse", "HEAD"]), headBefore);
+
+      // With --force: overwrites remote
+      await withFakeTTY(
+        () =>
+          mod.sync(
+            { skills: [], agents: ["claude", "agents"], global: false, explicitAgents: false, force: true, message: "force override" },
+            staleAvailable,
+          ),
+        {},
+      );
+      assert.notEqual(runGit(bare, ["rev-parse", "HEAD"]), headBefore);
+      assert.equal(runGit(bare, ["show", "HEAD:my-skill/SKILL.md"]), "v2-local");
+    },
+  );
+});
+
+test("sync skips unexpected deletion on remote in non-TTY without --force", async (t) => {
+  const tmp = makeTmpDir("skills-del-sync-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const { bare, work } = createBareRepoWithSkills(tmp, { "del-skill": "v1" });
+  fs.writeFileSync(path.join(work, "del-skill", "extra.txt"), "important");
+  runGit(work, ["add", "-A"]);
+  runGit(work, ["commit", "-q", "-m", "add extra"]);
+  runGit(work, ["push", "-q", "origin", "main"]);
+  const headBefore = runGit(bare, ["rev-parse", "HEAD"]);
+
+  // Stale root does NOT have extra.txt, so initial scan won't see it
+  const staleRoot = path.join(tmp, "stale-root");
+  writeSkill(staleRoot, "del-skill", "v1");
+
+  const cwd = path.join(tmp, "project");
+  const home = path.join(tmp, "home");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  // Installed copy matches remote (has extra.txt), then user edits SKILL.md and deletes extra.txt
+  const dest = path.join(home, ".claude/skills", "del-skill");
+  fs.cpSync(path.join(work, "del-skill"), dest, { recursive: true });
+  registerCopy(home, "del-skill", dest, hashDir(dest));
+  fs.writeFileSync(path.join(dest, "SKILL.md"), "v2");
+  fs.unlinkSync(path.join(dest, "extra.txt"));
+
+  const mod = loadInstallWithEnv({ SKILLS_PUBLIC_REPO: bare });
+  const freshAvailable = mod.listSkills([{ root: work, private: false }]);
+  const staleAvailable = mod.listSkills([{ root: staleRoot, private: false }]);
+
+  // Simulate non-TTY stdout/stdin
+  const origOut = process.stdout;
+  const origIn = process.stdin;
+  const origLog = console.log;
+  const logs = [];
+  Object.defineProperty(process, "stdout", { value: { isTTY: false, write: () => true }, configurable: true });
+  Object.defineProperty(process, "stdin", { value: { isTTY: false }, configurable: true });
+  console.log = (...args) => logs.push(args.join(" "));
+  try {
+    await withEnvAsync(cwd, home, {}, async () => {
+      // Case 1: fresh available detects deleted extra.txt and skips in non-TTY without --force
+      await mod.sync(
+        { skills: [], agents: ["claude", "agents"], global: false, explicitAgents: false, force: false, check: false },
+        freshAvailable,
+      );
+      // Case 2: stale root (missing extra.txt) also blocks because saved !== src
+      await mod.sync(
+        { skills: [], agents: ["claude", "agents"], global: false, explicitAgents: false, force: false, check: false },
+        staleAvailable,
+      );
+    });
+  } finally {
+    console.log = origLog;
+    Object.defineProperty(process, "stdout", { value: origOut, configurable: true });
+    Object.defineProperty(process, "stdin", { value: origIn, configurable: true });
+  }
+  const joined = logs.join("\n");
+  assert.match(joined, /레포에서 파일 1개가 삭제됨/);
+  assert.match(joined, /extra\.txt/);
+  assert.match(joined, /건너뜀: 의도한 삭제면 --force로 다시 실행/);
+  assert.match(joined, /원본도 설치 이후 바뀜/);
+  assert.equal(runGit(bare, ["rev-parse", "HEAD"]), headBefore);
+});
+
+test("npx mode fetches remote SKILLS_PUBLIC_REPO and falls back to bundled ROOT when unreachable", async (t) => {
+  const tmp = makeTmpDir("skills-npx-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const { bare } = createBareRepoWithSkills(tmp, {
+    "remote-only": "---\nname: remote-only\ndescription: from remote\n---\n# remote\n",
+  });
+
+  // Simulate npx cache directory (no .git directory)
+  const fakePkg = path.join(tmp, "npx-pkg");
+  fs.mkdirSync(path.join(fakePkg, "bin"), { recursive: true });
+  fs.copyFileSync(BIN, path.join(fakePkg, "bin/install.js"));
+  writeSkill(fakePkg, "bundled-only", "---\nname: bundled-only\ndescription: from bundle\n---\n# bundle\n");
+  const fakeBin = path.join(fakePkg, "bin/install.js");
+  const home = path.join(tmp, "home");
+  fs.mkdirSync(home, { recursive: true });
+
+  // 1) Reachable SKILLS_PUBLIC_REPO -> shows remote-only
+  const ok = spawnSync(process.execPath, [fakeBin, "-l", "--no-private"], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: home, SKILLS_PUBLIC_REPO: bare },
+  });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /remote-only/);
+  assert.doesNotMatch(ok.stdout, /bundled-only/);
+
+  // 2) Unreachable SKILLS_PUBLIC_REPO -> falls back to bundled ROOT without crashing
+  const fallback = spawnSync(process.execPath, [fakeBin, "-l", "--no-private"], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: home, SKILLS_PUBLIC_REPO: path.join(tmp, "does-not-exist-repo") },
+  });
+  assert.equal(fallback.status, 0, fallback.stderr);
+  assert.match(fallback.stdout, /bundled-only/);
+
+  // 3) fetchRepoAsync returns null for missing repo
+  const fetchedNull = await fetchRepoAsync(path.join(tmp, "does-not-exist-repo"), "skills-test-");
+  assert.equal(fetchedNull, null);
+});
+
 test("CLI smoke commands succeed", (t) => {
   const home = makeTmpDir("skills-smoke-home-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -317,5 +823,284 @@ test("CLI smoke commands succeed", (t) => {
     const r = spawnSync(process.execPath, [BIN, ...args], opts);
     assert.equal(r.status, 0, `${args.join(" ")} failed: ${r.stderr}`);
     assert.ok(r.stdout.trim().length > 0, `${args.join(" ")} produced empty stdout`);
+  }
+});
+
+test("sync blocks skill deleted from remote repo without --force and recreates with --force", async (t) => {
+  const tmp = makeTmpDir("skills-remote-del-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const { bare, work } = createBareRepoWithSkills(tmp, { "gone-skill": "v1" });
+  const staleRoot = path.join(tmp, "stale-root");
+  fs.cpSync(path.join(work, "gone-skill"), path.join(staleRoot, "gone-skill"), { recursive: true });
+
+  const cwd = path.join(tmp, "project");
+  const home = path.join(tmp, "home");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const dest = path.join(home, ".claude/skills", "gone-skill");
+  const destCopy = path.join(home, ".agents/skills", "gone-skill");
+  fs.cpSync(path.join(work, "gone-skill"), dest, { recursive: true });
+  fs.cpSync(path.join(work, "gone-skill"), destCopy, { recursive: true });
+  const v1Hash = hashDir(dest);
+  registerCopy(home, "gone-skill", dest, v1Hash);
+  registerCopy(home, "gone-skill", destCopy, v1Hash);
+
+  // Delete skill folder completely on remote
+  fs.rmSync(path.join(work, "gone-skill"), { recursive: true, force: true });
+  runGit(work, ["add", "-A"]);
+  runGit(work, ["commit", "-q", "-m", "delete gone-skill"]);
+  runGit(work, ["push", "-q", "origin", "main"]);
+  const headBefore = runGit(bare, ["rev-parse", "HEAD"]);
+
+  // Local edit on top of v1
+  fs.writeFileSync(path.join(dest, "SKILL.md"), "v2-local");
+
+  const mod = loadInstallWithEnv({ SKILLS_PUBLIC_REPO: bare });
+  const staleAvailable = mod.listSkills([{ root: staleRoot, private: false }]);
+
+  await withEnvAsync(
+    cwd,
+    home,
+    {
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    },
+    async () => {
+      // Without --force: must warn and NOT recreate/push/propagate
+      const blocked = await withFakeTTY(
+        () =>
+          mod.sync(
+            { skills: [], agents: ["claude", "agents"], global: false, explicitAgents: false, force: false, check: false },
+            staleAvailable,
+          ),
+        {},
+      );
+      assert.match(blocked.logs, /원격 레포에서 삭제된 스킬입니다/);
+      assert.equal(runGit(bare, ["rev-parse", "HEAD"]), headBefore);
+      assert.equal(fs.readFileSync(path.join(destCopy, "SKILL.md"), "utf8"), "v1");
+
+      // With --force: recreates, pushes, and propagates
+      await withFakeTTY(
+        () =>
+          mod.sync(
+            { skills: [], agents: ["claude", "agents"], global: false, explicitAgents: false, force: true, message: "recreate gone-skill" },
+            staleAvailable,
+          ),
+        {},
+      );
+      assert.notEqual(runGit(bare, ["rev-parse", "HEAD"]), headBefore);
+      assert.equal(runGit(bare, ["show", "HEAD:gone-skill/SKILL.md"]), "v2-local");
+      assert.equal(fs.readFileSync(path.join(destCopy, "SKILL.md"), "utf8"), "v2-local");
+    },
+  );
+});
+
+test("sync handles partial conflict (commits only clean skill) and propagates without empty commit when cur === remoteHash", async (t) => {
+  const tmp = makeTmpDir("skills-partial-sync-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const { bare, work } = createBareRepoWithSkills(tmp, {
+    "skill-a": "v1-a",
+    "skill-b": "v1-b",
+    "skill-c": "v1-c",
+  });
+  const staleRoot = path.join(tmp, "stale-root");
+  for (const name of ["skill-a", "skill-b", "skill-c"]) {
+    fs.cpSync(path.join(work, name), path.join(staleRoot, name), { recursive: true });
+  }
+
+  const cwd = path.join(tmp, "project");
+  const home = path.join(tmp, "home");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const destA = path.join(home, ".claude/skills", "skill-a");
+  const destB = path.join(home, ".claude/skills", "skill-b");
+  const destBCopy = path.join(home, ".agents/skills", "skill-b");
+  const destC = path.join(home, ".claude/skills", "skill-c");
+  const destCCopy = path.join(home, ".agents/skills", "skill-c");
+  fs.cpSync(path.join(work, "skill-a"), destA, { recursive: true });
+  fs.cpSync(path.join(work, "skill-b"), destB, { recursive: true });
+  fs.cpSync(path.join(work, "skill-b"), destBCopy, { recursive: true });
+  fs.cpSync(path.join(work, "skill-c"), destC, { recursive: true });
+  fs.cpSync(path.join(work, "skill-c"), destCCopy, { recursive: true });
+  registerCopy(home, "skill-a", destA, hashDir(destA));
+  registerCopy(home, "skill-b", destB, hashDir(destB));
+  registerCopy(home, "skill-b", destBCopy, hashDir(destBCopy));
+  registerCopy(home, "skill-c", destC, hashDir(destC));
+  registerCopy(home, "skill-c", destCCopy, hashDir(destCCopy));
+
+  // Remote advances skill-a (conflict) and skill-c (matches local edit)
+  fs.writeFileSync(path.join(work, "skill-a", "SKILL.md"), "v2-remote-a");
+  fs.writeFileSync(path.join(work, "skill-c", "SKILL.md"), "v2-same-c");
+  runGit(work, ["add", "-A"]);
+  runGit(work, ["commit", "-q", "-m", "remote advance"]);
+  runGit(work, ["push", "-q", "origin", "main"]);
+
+  // Local edits
+  fs.writeFileSync(path.join(destA, "SKILL.md"), "v2-local-a");
+  fs.writeFileSync(path.join(destB, "SKILL.md"), "v2-local-b");
+  fs.writeFileSync(path.join(destC, "SKILL.md"), "v2-same-c");
+
+  const mod = loadInstallWithEnv({ SKILLS_PUBLIC_REPO: bare });
+  const staleAvailable = mod.listSkills([{ root: staleRoot, private: false }]);
+
+  await withEnvAsync(
+    cwd,
+    home,
+    {
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    },
+    async () => {
+      // 1) Partial conflict: skill-a blocked, skill-b committed and propagated
+      const res1 = await withFakeTTY(
+        () =>
+          mod.sync(
+            { skills: ["skill-a", "skill-b"], agents: ["claude", "agents"], global: false, explicitAgents: false, force: false, check: false },
+            staleAvailable,
+          ),
+        {},
+      );
+      assert.match(res1.logs, /skill-a: 원격 레포가 설치 이후 바뀜/);
+      assert.equal(runGit(bare, ["show", "HEAD:skill-a/SKILL.md"]), "v2-remote-a");
+      assert.equal(runGit(bare, ["show", "HEAD:skill-b/SKILL.md"]), "v2-local-b");
+      assert.equal(fs.readFileSync(path.join(destBCopy, "SKILL.md"), "utf8"), "v2-local-b");
+
+      // 2) cur === remoteHash: no empty commit, propagates to other copy
+      const headBeforeC = runGit(bare, ["rev-parse", "HEAD"]);
+      const res2 = await withFakeTTY(
+        () =>
+          mod.sync(
+            { skills: ["skill-c"], agents: ["claude", "agents"], global: false, explicitAgents: false, force: false, check: false },
+            staleAvailable,
+          ),
+        {},
+      );
+      assert.match(res2.logs, /원격과 같아 커밋할 것이 없음/);
+      assert.equal(runGit(bare, ["rev-parse", "HEAD"]), headBeforeC);
+      assert.equal(fs.readFileSync(path.join(destCCopy, "SKILL.md"), "utf8"), "v2-same-c");
+      assert.equal(loadRegistry(home).skills.get(path.resolve(destCCopy)).hash, hashDir(destC));
+    },
+  );
+});
+
+test("fetchRepoAsync does not leak exit listeners across repeated failures", async (t) => {
+  const tmp = makeTmpDir("skills-listener-leak-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const missingRepo = path.join(tmp, "definitely-missing-repo");
+
+  const before = process.listenerCount("exit");
+  for (let i = 0; i < 12; i++) {
+    const res = await fetchRepoAsync(missingRepo, "skills-leak-test-");
+    assert.equal(res, null);
+  }
+  const after = process.listenerCount("exit");
+  assert.ok(after - before <= 1, `expected exit listener growth <= 1, got ${after - before} (${before} -> ${after})`);
+});
+
+test("SKILLS_OFFLINE=1 uses bundled ROOT without fetching remote in non-git package", (t) => {
+  const tmp = makeTmpDir("skills-offline-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const { bare } = createBareRepoWithSkills(tmp, {
+    "remote-only": "---\nname: remote-only\ndescription: from remote\n---\n# remote\n",
+  });
+
+  const fakePkg = path.join(tmp, "npx-pkg");
+  fs.mkdirSync(path.join(fakePkg, "bin"), { recursive: true });
+  fs.copyFileSync(BIN, path.join(fakePkg, "bin/install.js"));
+  writeSkill(fakePkg, "bundled-only", "---\nname: bundled-only\ndescription: from bundle\n---\n# bundle\n");
+  const fakeBin = path.join(fakePkg, "bin/install.js");
+  const home = path.join(tmp, "home");
+  fs.mkdirSync(home, { recursive: true });
+
+  const r = spawnSync(process.execPath, [fakeBin, "-l"], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      HOME: home,
+      SKILLS_OFFLINE: "1",
+      SKILLS_PUBLIC_REPO: bare,
+      SKILLS_PRIVATE_REPO: bare,
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /bundled-only/);
+  assert.doesNotMatch(r.stdout, /remote-only/);
+});
+
+test("input clears wrapped lines using terminal width and prints summary on EOF", async () => {
+  // 1) Long wrapped input with columns=40
+  const origStdout = process.stdout;
+  const origStdin = process.stdin;
+  const chunks = [];
+  const fakeOut = new EventEmitter();
+  fakeOut.isTTY = true;
+  fakeOut.columns = 40;
+  fakeOut.write = (chunk) => {
+    chunks.push(String(chunk));
+    return true;
+  };
+  const fakeIn = new EventEmitter();
+  fakeIn.isTTY = true;
+  fakeIn.setRawMode = () => {};
+  fakeIn.resume = () => {};
+  fakeIn.pause = () => {};
+  fakeIn.setEncoding = () => {};
+  fakeIn.read = () => null;
+  fakeIn.listenerCount = EventEmitter.prototype.listenerCount.bind(fakeIn);
+
+  Object.defineProperty(process, "stdout", { value: fakeOut, configurable: true });
+  Object.defineProperty(process, "stdin", { value: fakeIn, configurable: true });
+  try {
+    const longAnswer = "a".repeat(60);
+    const p = input("커밋 메시지", { defaultValue: "def", hint: "Enter: def" });
+    await new Promise((r) => setImmediate(r));
+    for (const ch of longAnswer) fakeIn.emit("data", Buffer.from(ch));
+    fakeIn.emit("data", Buffer.from("\r"));
+    const val = await p;
+    assert.equal(val, longAnswer);
+    const output = chunks.join("");
+    const promptPlain = "? 커밋 메시지 (Enter: def) ";
+    const expectedLines = Math.max(1, Math.ceil(displayWidth(promptPlain + longAnswer) / 40));
+    assert.ok(expectedLines > 1, "test input must wrap across multiple lines");
+    assert.ok(
+      output.includes(`\x1b[${expectedLines}A\x1b[0J`),
+      `expected clear sequence for ${expectedLines} wrapped lines, got ${JSON.stringify(output)}`,
+    );
+    assert.match(stripAnsi(output), new RegExp(`✔ 커밋 메시지 ${longAnswer}`));
+  } finally {
+    Object.defineProperty(process, "stdout", { value: origStdout, configurable: true });
+    Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
+  }
+
+  // 2) EOF (Ctrl+D / rl close) resolves to defaultValue and prints summary line
+  const eofChunks = [];
+  fakeOut.columns = 80;
+  fakeOut.write = (chunk) => {
+    eofChunks.push(String(chunk));
+    return true;
+  };
+  Object.defineProperty(process, "stdout", { value: fakeOut, configurable: true });
+  Object.defineProperty(process, "stdin", { value: fakeIn, configurable: true });
+  try {
+    const p = input("커밋 메시지", { defaultValue: "fallback-msg", hint: "Enter: fallback-msg" });
+    await new Promise((r) => setImmediate(r));
+    fakeIn.emit("keypress", "\x04", { ctrl: true, name: "d" });
+    const val = await p;
+    assert.equal(val, "fallback-msg");
+    const out = eofChunks.join("");
+    assert.match(stripAnsi(out), /✔ 커밋 메시지 fallback-msg/);
+    assert.match(out, /\x1b\[1A\x1b\[0J/);
+  } finally {
+    Object.defineProperty(process, "stdout", { value: origStdout, configurable: true });
+    Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
   }
 });

@@ -5,10 +5,10 @@ const os = require("os");
 const path = require("path");
 const readline = require("readline");
 const crypto = require("crypto");
-const { spawnSync } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 
 const ROOT = path.resolve(__dirname, "..");
-const PUBLIC_REPO = "preinpost/skills";
+const PUBLIC_REPO = process.env.SKILLS_PUBLIC_REPO || "preinpost/skills";
 const PRIVATE_REPO = process.env.SKILLS_PRIVATE_REPO || "preinpost/skills-private";
 const LEGACY_META = ".skill-meta.json";
 const SOURCE_FILE = ".ms-skills-source.json";
@@ -86,7 +86,7 @@ Options:
 다른 도구로 설치한 스킬은 이 파일에 나오지 않는다.
 
 Examples:
-  npx github:preinpost/skills                     # TUI로 스킬·위치 선택
+  npx github:preinpost/skills                     # TUI 허브 (설치·업데이트·동기화·추가·삭제·목록)
   npx github:preinpost/skills -y                  # 모든 스킬을 ./.claude/skills, ./.agents/skills 에
   npx github:preinpost/skills orchestrator -g     # ~/.claude/skills, ~/.agents/skills 에
   npx github:preinpost/skills -a pi -g            # ~/.pi/agent/skills 에
@@ -103,17 +103,89 @@ Examples:
   npx github:preinpost/skills remove ko-article-html --check    # 지울 대상만 확인
   npx github:preinpost/skills list                # 설치된 스킬 목록`;
 
-// Shallow-clone the private repo into a temp dir. Returns null without prompting if there is no access.
-function fetchPrivate() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skills-private-"));
-  process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_SSH_COMMAND: "ssh -o BatchMode=yes" };
-  for (const url of [`https://github.com/${PRIVATE_REPO}.git`, `git@github.com:${PRIVATE_REPO}.git`]) {
-    const r = spawnSync("git", ["clone", "-q", "--depth", "1", url, dir], { env, stdio: "ignore", timeout: 30000 });
-    if (r.status === 0) return dir;
-    fs.rmSync(dir, { recursive: true, force: true });
-    fs.mkdirSync(dir);
+function isExplicitRepo(repo) {
+  return /^(file:\/\/|https?:\/\/|ssh:\/\/|git@|\.{1,2}[\\/])/.test(repo) || path.isAbsolute(repo);
+}
+
+// 로컬 경로나 명시적 URL이면 그대로 쓰고, owner/repo면 fetch는 HTTPS 우선, push는 SSH 우선 순서를 반환한다.
+function repoUrls(repo, { preferSsh = false } = {}) {
+  if (isExplicitRepo(repo)) return [repo];
+  const https = `https://github.com/${repo}.git`;
+  const ssh = `git@github.com:${repo}.git`;
+  return preferSsh ? [ssh, https] : [https, ssh];
+}
+
+const tempDirs = new Set();
+let tempExitHookInstalled = false;
+
+function cleanupTempDirs() {
+  for (const dir of tempDirs) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {}
   }
+  tempDirs.clear();
+}
+
+function registerTempDir(dir) {
+  if (!tempExitHookInstalled) {
+    tempExitHookInstalled = true;
+    process.on("exit", cleanupTempDirs);
+  }
+  tempDirs.add(dir);
+  return dir;
+}
+
+function removeTempDir(dir) {
+  tempDirs.delete(dir);
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {}
+}
+
+function runGitCloneAsync(url, dir, env, timeoutMs = 30000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const detached = process.platform !== "win32";
+    const child = spawn("git", ["clone", "-q", "--depth", "1", url, dir], { env, stdio: "ignore", detached });
+    const timer = setTimeout(() => {
+      if (detached && child.pid) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {
+          try {
+            child.kill("SIGKILL");
+          } catch {}
+        }
+      } else {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      }
+      finish(false);
+    }, timeoutMs);
+    child.on("error", () => finish(false));
+    child.on("close", (code) => finish(code === 0));
+  });
+}
+
+// Shallow-clone a repo into a temp dir asynchronously. Returns null without prompting on failure.
+async function fetchRepoAsync(repo, prefix = "skills-repo-") {
+  const dir = registerTempDir(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_SSH_COMMAND: "ssh -o BatchMode=yes" };
+  for (const url of repoUrls(repo, { preferSsh: false })) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    const ok = await runGitCloneAsync(url, dir, env, 30000);
+    if (ok) return dir;
+  }
+  removeTempDir(dir);
   return null;
 }
 
@@ -170,7 +242,7 @@ function readLegacyMeta(dest) {
 }
 
 function gitUrl(repo) {
-  return `git@github.com:${repo}.git`;
+  return isExplicitRepo(repo) ? repo : `git@github.com:${repo}.git`;
 }
 
 // 스킬 폴더에는 메타 파일을 쓰지 않는다. 레지스트리 갱신은 호출 측(installSkill)이 맡는다.
@@ -396,9 +468,13 @@ function parseArgs(argv) {
   return opts;
 }
 
+function stripAnsi(str) {
+  return String(str).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+}
+
 // 터미널 표시 폭 계산 (ANSI 코드 제거, 이모지·한글/CJK 전각 문자는 2칸, 결합/변이 선택자는 0칸)
 function displayWidth(str) {
-  const clean = String(str).replace(/\x1b\[[0-9;]*m/g, "");
+  const clean = stripAnsi(str);
   let width = 0;
   for (const ch of clean) {
     const cp = ch.codePointAt(0);
@@ -438,6 +514,10 @@ function displayWidth(str) {
     }
   }
   return width;
+}
+
+function visibleWidth(str) {
+  return displayWidth(str);
 }
 
 function formatSkillBadge(state) {
@@ -493,6 +573,8 @@ function select(question, items, { multi = false, checked = [], allowEmpty = fal
     const hint = multi ? "↑↓ 이동 · space 선택 · a 전체 · enter 확인" : "↑↓ 이동 · enter 확인";
     const hasBadge = items.some((it) => it.badge);
     const maxLabelWidth = hasBadge ? Math.max(0, ...items.map((it) => displayWidth(it.label))) : 0;
+    const hasBadgeAndHint = hasBadge && items.some((it) => it.hint);
+    const maxBadgeWidth = hasBadgeAndHint ? Math.max(0, ...items.map((it) => displayWidth(it.badge || ""))) : 0;
     const render = () => {
       if (lines) out.write(`\x1b[${lines}A\x1b[0J`);
       const rows = [`\x1b[1m? ${question}\x1b[0m \x1b[2m(${hint})\x1b[0m`];
@@ -500,8 +582,18 @@ function select(question, items, { multi = false, checked = [], allowEmpty = fal
         const pointer = i === cur ? "\x1b[36m❯\x1b[0m" : " ";
         const box = multi ? (on.has(i) ? "\x1b[36m◉\x1b[0m " : "◯ ") : "";
         const label = i === cur ? `\x1b[36m${it.label}\x1b[0m` : it.label;
-        const badge = hasBadge && it.badge ? `${" ".repeat(maxLabelWidth - displayWidth(it.label) + 2)}${it.badge}` : "";
-        rows.push(`${pointer} ${box}${label}${badge}${it.hint ? ` \x1b[2m${it.hint}\x1b[0m` : ""}`);
+        let badgeCol = "";
+        if (hasBadge) {
+          const labelPad = " ".repeat(maxLabelWidth - displayWidth(it.label));
+          if (it.badge) {
+            const badgePad = it.hint ? " ".repeat(maxBadgeWidth - displayWidth(it.badge)) : "";
+            badgeCol = `${labelPad}  ${it.badge}${badgePad}`;
+          } else if (it.hint) {
+            badgeCol = `${labelPad}  ${" ".repeat(maxBadgeWidth)}`;
+          }
+        }
+        const hintCol = it.hint ? `${hasBadge ? "  " : " "}\x1b[2m${it.hint}\x1b[0m` : "";
+        rows.push(`${pointer} ${box}${label}${badgeCol}${hintCol}`);
       });
       if (error) rows.push(`\x1b[31m${error}\x1b[0m`);
       out.write(rows.join("\n") + "\n");
@@ -545,9 +637,163 @@ function select(question, items, { multi = false, checked = [], allowEmpty = fal
   });
 }
 
-async function prompt(opts, available) {
-  // Public and private skills are picked in separate steps; either step may be left empty.
+function input(question, { defaultValue = "", hint = "" } = {}) {
+  return new Promise((resolve) => {
+    const out = process.stdout;
+    const suffix = hint || (defaultValue ? `Enter: ${defaultValue}` : "");
+    const promptText = `\x1b[1m? ${question}\x1b[0m${suffix ? ` \x1b[2m(${suffix})\x1b[0m` : ""} `;
+    const rl = readline.createInterface({
+      input: process.stdin,
+      output: out,
+      terminal: !!process.stdin.isTTY,
+    });
+    let finished = false;
+    const cleanup = () => {
+      rl.off("SIGINT", onSigint);
+      rl.off("close", onClose);
+      rl.close();
+      if (typeof process.stdin.setRawMode === "function" && process.stdin.isTTY) {
+        try {
+          process.stdin.setRawMode(false);
+        } catch {}
+      }
+      if (typeof process.stdin.pause === "function") process.stdin.pause();
+    };
+    const writeSummary = (rawAnswer, shown) => {
+      if (out.isTTY) {
+        const cols = Math.max(1, out.columns || 80);
+        const totalWidth = displayWidth(promptText + rawAnswer);
+        const wrappedLines = Math.max(1, Math.ceil(totalWidth / cols));
+        out.write(`\x1b[${wrappedLines}A\x1b[0J`);
+      }
+      out.write(`\x1b[32m✔\x1b[0m \x1b[1m${question}\x1b[0m \x1b[36m${shown}\x1b[0m\n`);
+    };
+    const onSigint = () => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      out.write("\n");
+      process.exit(130);
+    };
+    const onClose = () => {
+      if (finished) return;
+      finished = true;
+      const rawLine = rl.line || "";
+      cleanup();
+      const shown = defaultValue || hint.replace(/^Enter:\s*/, "") || "없음";
+      out.write("\n");
+      writeSummary(rawLine, shown);
+      resolve(defaultValue);
+    };
+    rl.on("SIGINT", onSigint);
+    rl.on("close", onClose);
+    rl.question(promptText, (answer) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      const value = answer.trim() || defaultValue;
+      const shown = value || hint.replace(/^Enter:\s*/, "") || "없음";
+      writeSummary(answer, shown);
+      resolve(value);
+    });
+  });
+}
+
+function summarizeCopies(copies) {
+  const agents = [...new Set(copies.map((c) => agentOf(c.dest)))];
+  return copies.length > 1 ? `${agents.join(", ")} (${copies.length}곳)` : `${agents[0]}  ${shortPath(copies[0].dest)}`;
+}
+
+// TUI 허브 첫 화면 배지용 요약 정보 (읽기 전용).
+function inspectInteractiveSummary(opts, available) {
   const skillStates = inspectSkillStates(opts, available);
+  let outdatedCount = 0;
+  let modifiedCount = 0;
+  for (const state of skillStates.values()) {
+    if (state === "outdated") outdatedCount++;
+    else if (state === "modified") modifiedCount++;
+  }
+  const agents = opts.explicitAgents ? opts.agents : Object.keys(TARGETS);
+  const scopeList = scopes(opts);
+  const dirs = new Set(scopeList.flatMap(({ base, global }) => targetDirs(base, global, agents)));
+  const installedNames = new Set();
+  for (const { base } of scopeList) {
+    for (const e of loadRegistry(base).skills.values()) {
+      if (dirs.has(path.dirname(e.dir))) installedNames.add(e.name);
+    }
+  }
+  const untrackedNames = new Set();
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    for (const name of fs.readdirSync(dir)) {
+      if (name.startsWith(".") || available.has(name)) continue;
+      if (fs.existsSync(path.join(dir, name, "SKILL.md"))) untrackedNames.add(name);
+    }
+  }
+  return {
+    skillStates,
+    outdatedCount,
+    modifiedCount,
+    installedCount: installedNames.size,
+    untrackedCount: untrackedNames.size,
+  };
+}
+
+// update TUI 체크리스트용으로 설치된 알려진 스킬을 이름별로 집계한다 (읽기 전용).
+function collectUpdateSummary(opts, available) {
+  const agents = opts.explicitAgents ? opts.agents : Object.keys(TARGETS);
+  const byName = new Map();
+  for (const { base, global } of scopes(opts)) {
+    const registry = loadRegistry(base);
+    for (const dir of targetDirs(base, global, agents)) {
+      if (!fs.existsSync(dir)) continue;
+      for (const name of fs.readdirSync(dir).sort()) {
+        if (!available.has(name) || (opts.skills.length && !opts.skills.includes(name))) continue;
+        const skill = available.get(name);
+        const dest = path.join(dir, name);
+        let stat;
+        try {
+          stat = fs.statSync(dest);
+        } catch {
+          continue;
+        }
+        if (!stat.isDirectory()) continue;
+        const res = installSkill(name, skill, dest, { mode: "update", check: true, registry });
+        if (!byName.has(name)) byName.set(name, { name, skill, state: res.state, copies: [] });
+        const item = byName.get(name);
+        item.copies.push(res);
+        if (STATES[res.state].rank > STATES[item.state].rank) item.state = res.state;
+      }
+    }
+  }
+  return [...byName.values()].sort((a, b) => a.skill.private - b.skill.private || a.name.localeCompare(b.name));
+}
+
+function collectInstalledSummary(opts) {
+  const scopeList = scopes(opts);
+  const agents = opts.explicitAgents ? opts.agents : Object.keys(TARGETS);
+  const dirs = new Set(scopeList.flatMap(({ base, global }) => targetDirs(base, global, agents)));
+  const byName = new Map();
+  for (const { base } of scopeList) {
+    for (const e of loadRegistry(base).skills.values()) {
+      if (!dirs.has(path.dirname(e.dir))) continue;
+      if (!byName.has(e.name)) byName.set(e.name, []);
+      byName.get(e.name).push(e);
+    }
+  }
+  const isPrivate = (name) => byName.get(name)[0].source === PRIVATE_REPO;
+  return [...byName.keys()]
+    .sort((a, b) => isPrivate(a) - isPrivate(b) || a.localeCompare(b))
+    .map((name) => {
+      const copies = byName.get(name).sort((a, b) => a.dir.localeCompare(b.dir));
+      const modified = copies.some((e) => fs.existsSync(e.dir) && hashDir(e.dir) !== e.hash);
+      return { name, isPrivate: isPrivate(name), copies, modified };
+    });
+}
+
+async function prompt(opts, available, { skillStates } = {}) {
+  // Public and private skills are picked in separate steps; either step may be left empty.
+  const states = skillStates || inspectSkillStates(opts, available);
   opts.skills = [];
   for (const priv of [false, true]) {
     const names = [...available].filter(([, s]) => s.private === priv).map(([n]) => n);
@@ -556,7 +802,7 @@ async function prompt(opts, available) {
       priv ? "설치할 비공개 스킬" : "설치할 공개 스킬",
       names.map((n) => ({
         label: label(n, available.get(n)),
-        badge: formatSkillBadge(skillStates.get(n) || "missing"),
+        badge: formatSkillBadge(states.get(n) || "missing"),
       })),
       { multi: true, allowEmpty: true },
     );
@@ -596,14 +842,205 @@ async function prompt(opts, available) {
   console.log();
 }
 
+async function runInteractive(opts, available, { privateChecked = false } = {}) {
+  const summary = inspectInteractiveSummary(opts, available);
+  const actions = [
+    { key: "install", label: "설치", badge: "", hint: "공개/비공개 스킬 골라서 설치" },
+    {
+      key: "update",
+      label: "업데이트",
+      badge: summary.outdatedCount > 0 ? `\x1b[33m↑ ${summary.outdatedCount}개\x1b[0m` : "\x1b[2m최신\x1b[0m",
+      hint: "설치된 스킬 중 바뀐 것만 반영",
+    },
+    {
+      key: "sync",
+      label: "동기화",
+      badge: summary.modifiedCount > 0 ? `\x1b[31m! ${summary.modifiedCount}개\x1b[0m` : "",
+      hint: "로컬 수정 내용을 원본 레포에 커밋·푸시",
+    },
+    {
+      key: "add",
+      label: "추가",
+      badge: summary.untrackedCount > 0 ? `\x1b[32m+ ${summary.untrackedCount}개\x1b[0m` : "",
+      hint: "새로 만든 로컬 스킬을 원본 레포에 올리기",
+    },
+    { key: "remove", label: "삭제", badge: "", hint: "설치된 스킬 제거 (로컬만)" },
+    {
+      key: "list",
+      label: "목록",
+      badge: summary.installedCount > 0 ? `\x1b[2m${summary.installedCount}개\x1b[0m` : "",
+      hint: "설치된 스킬과 위치 확인",
+    },
+  ];
+
+  const [actionIdx] = await select("무엇을 할까요?", actions);
+  const action = actions[actionIdx].key;
+
+  if (action === "install") {
+    await prompt(opts, available, { skillStates: summary.skillStates });
+    return { action, done: false };
+  }
+
+  if (action === "update") {
+    const items = collectUpdateSummary(opts, available);
+    if (!items.length) {
+      console.log("업데이트할 설치된 스킬이 없습니다.");
+      return { action, done: true };
+    }
+    const outdated = items.filter((x) => x.state === "outdated");
+    const modified = items.filter((x) => x.state === "modified");
+    if (outdated.length) {
+      if (modified.length) {
+        console.log(`참고: 로컬 수정된 스킬 ${modified.length}개는 보호됩니다 (동기화 또는 --force 사용)`);
+      }
+      const idx = await select(
+        "업데이트할 스킬",
+        outdated.map((x) => ({
+          label: label(x.name, x.skill),
+          badge: formatSkillBadge("outdated"),
+          hint: summarizeCopies(x.copies),
+        })),
+        { multi: true, checked: outdated.map((_, i) => i), allowEmpty: true },
+      );
+      if (!idx.length) {
+        console.log("선택한 스킬이 없습니다.");
+        return { action, done: true };
+      }
+      update({ ...opts, skills: idx.map((i) => outdated[i].name) }, available);
+      return { action, done: true };
+    }
+    if (modified.length) {
+      console.log(`참고: 로컬 수정된 스킬 ${modified.length}개는 보호됩니다 (동기화 또는 --force 사용)`);
+      const [choice] = await select(`업데이트할 스킬이 없습니다 (로컬 수정됨 ${modified.length}개)`, [
+        { label: "취소", hint: "로컬 수정 유지" },
+        { label: "로컬 수정 덮어쓰기", hint: "원본 내용으로 되돌림 (--force)" },
+      ]);
+      if (choice === 1) {
+        const idx = await select(
+          "덮어쓸 스킬",
+          modified.map((x) => ({
+            label: label(x.name, x.skill),
+            badge: formatSkillBadge("modified"),
+            hint: summarizeCopies(x.copies),
+          })),
+          { multi: true, allowEmpty: true },
+        );
+        if (!idx.length) {
+          console.log("선택한 스킬이 없습니다.");
+          return { action, done: true };
+        }
+        update({ ...opts, skills: idx.map((i) => modified[i].name), force: true }, available);
+      }
+      return { action, done: true };
+    }
+    console.log("모든 설치된 스킬이 최신입니다.");
+    return { action, done: true };
+  }
+
+  if (action === "sync") {
+    const plan = planSync({ ...opts, force: false }, available);
+    printSyncWarnings(plan);
+    let candidates = plan.ready;
+    let force = false;
+    if (!candidates.length && plan.conflicted.length) {
+      const [choice] = await select("원본도 함께 바뀐 스킬이 있습니다", [
+        { label: "취소", hint: "로컬 변경 유지" },
+        { label: "로컬 내용으로 덮어쓰기 (--force)", hint: "원격 변경을 무시하고 올림" },
+      ]);
+      if (choice !== 1) return { action, done: true };
+      force = true;
+      candidates = plan.conflicted;
+    }
+    if (!candidates.length) {
+      console.log("커밋할 로컬 수정이 없습니다.");
+      return { action, done: true };
+    }
+    const idx = await select(
+      "동기화할 스킬",
+      candidates.map((c) => ({
+        label: label(c.name, c.skill),
+        badge: formatSkillBadge("modified"),
+        hint: `${shortPath(c.from.dest)}${c.others.length ? ` → +${c.others.length}곳 전파` : ""}`,
+      })),
+      { multi: true, checked: force ? [] : candidates.map((_, i) => i), allowEmpty: true },
+    );
+    if (!idx.length) {
+      console.log("선택한 스킬이 없습니다.");
+      return { action, done: true };
+    }
+    const picked = idx.map((i) => candidates[i].name);
+    const defaultMsg = `sync: ${picked.join(", ")} (${os.hostname()})`;
+    const customMsg = await input("커밋 메시지", { defaultValue: "", hint: `Enter: ${defaultMsg}` });
+    await sync({ ...opts, skills: picked, message: customMsg || undefined, force }, available);
+    return { action, done: true };
+  }
+
+  if (action === "add") {
+    if (!privateChecked) {
+      const [choice] = await select("비공개 레포에 접근할 수 없습니다", [
+        { label: "취소" },
+        { label: "공개 레포만 기준으로 진행", hint: PUBLIC_REPO },
+      ]);
+      if (choice !== 1) return { action, done: true };
+      await add({ ...opts, private: false }, available, { privateChecked: true });
+      return { action, done: true };
+    }
+    await add(opts, available, { privateChecked: true });
+    return { action, done: true };
+  }
+
+  if (action === "remove") {
+    const items = collectInstalledSummary(opts);
+    if (!items.length) {
+      console.log("지울 설치된 스킬이 없습니다.");
+      return { action, done: true };
+    }
+    const idx = await select(
+      "삭제할 스킬",
+      items.map((item) => ({
+        label: item.isPrivate ? `🔒 ${item.name}` : item.name,
+        badge: item.modified ? formatSkillBadge("modified") : "",
+        hint: summarizeCopies(item.copies.map((e) => ({ dest: e.dir }))),
+      })),
+      { multi: true, allowEmpty: true },
+    );
+    if (!idx.length) {
+      console.log("선택한 스킬이 없습니다.");
+      return { action, done: true };
+    }
+    const picked = idx.map((i) => items[i].name);
+    let force = !!opts.force;
+    if (!force && idx.some((i) => items[i].modified)) {
+      const [choice] = await select("로컬 수정된 사본이 포함되어 있습니다", [
+        { label: "로컬 수정본은 건너뛰기", hint: "수정 안 된 사본만 삭제" },
+        { label: "로컬 수정본도 강제 삭제 (--force)" },
+      ]);
+      force = choice === 1;
+    }
+    await remove({ ...opts, skills: picked, force });
+    return { action, done: true };
+  }
+
+  listInstalled(opts, available);
+  return { action: "list", done: true };
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) return console.log(HELP);
   // remove는 원본 레포가 필요 없다. 레포에서 빠진 스킬도 지울 수 있게 비공개 레포도 받지 않는다.
   if (opts.command === "remove") return remove(opts);
   if (opts.command === "list") return listInstalled(opts);
-  const roots = [{ root: ROOT, private: false }];
-  const privateRoot = opts.private && fetchPrivate();
+  const isLocalCheckout = fs.existsSync(path.join(ROOT, ".git"));
+  const offline = process.env.SKILLS_OFFLINE === "1";
+  const shouldFetchPublic = (!isLocalCheckout || !!process.env.SKILLS_PUBLIC_REPO) && !offline;
+  const shouldFetchPrivate = opts.private && !offline;
+  const [publicFetched, privateRoot] = await Promise.all([
+    shouldFetchPublic ? fetchRepoAsync(PUBLIC_REPO, "skills-public-") : null,
+    shouldFetchPrivate ? fetchRepoAsync(PRIVATE_REPO, "skills-private-") : null,
+  ]);
+  const publicRoot = publicFetched || ROOT;
+  const roots = [{ root: publicRoot, private: false }];
   if (privateRoot) roots.push({ root: privateRoot, private: true });
   const available = listSkills(roots);
   if (opts.list) {
@@ -614,7 +1051,10 @@ async function main() {
   if (opts.command === "update") return update(opts, available);
   if (opts.command === "sync") return sync(opts, available);
   if (opts.command === "add") return add(opts, available, { privateChecked: !!privateRoot || !opts.private });
-  if (opts.interactive && !opts.yes) await prompt(opts, available);
+  if (opts.interactive && !opts.yes) {
+    const res = await runInteractive(opts, available, { privateChecked: !!privateRoot || !opts.private });
+    if (res.done) return;
+  }
   const mode = opts.mode || (opts.force ? "force" : "update");
 
   const skills = opts.skills.length ? opts.skills : [...available.keys()];
@@ -668,27 +1108,24 @@ function git(cwd, args, opts = {}) {
 
 // 푸시할 수 있게 원본 레포를 임시 디렉터리에 클론한다. SSH를 먼저, 안 되면 HTTPS(gh 자격 증명)를 쓴다.
 function cloneForPush(repo) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skills-sync-"));
-  process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = registerTempDir(fs.mkdtempSync(path.join(os.tmpdir(), "skills-sync-")));
   const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes" };
-  for (const url of [gitUrl(repo), `https://github.com/${repo}.git`]) {
+  for (const url of repoUrls(repo, { preferSsh: true })) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
     const r = spawnSync("git", ["clone", "-q", "--depth", "1", url, dir], { env, stdio: "ignore", timeout: 60000 });
     if (r.status === 0) return dir;
-    fs.rmSync(dir, { recursive: true, force: true });
-    fs.mkdirSync(dir);
   }
+  removeTempDir(dir);
   throw new Error(`${repo} 를 클론할 수 없습니다 (SSH 키 또는 gh auth login 확인)`);
 }
 
-// 설치본 중 레지스트리 hash와 현재 내용이 다른(=로컬에서 고친) 스킬을 원본 레포에 커밋·푸시한다.
-// 원본도 설치 이후 바뀌었으면 양쪽 수정이므로 --force 없이는 건너뛴다.
-// 푸시 후에는 같은 스킬의 다른 설치 사본도 새 내용으로 맞추고 레지스트리 hash를 갱신한다.
-async function sync(opts, available) {
+function planSync(opts, available) {
   const agents = opts.explicitAgents ? opts.agents : Object.keys(TARGETS);
   const missing = opts.skills.filter((s) => !available.has(s));
   if (missing.length) throw new Error(`없는 스킬: ${missing.join(", ")}`);
 
-  // name -> [{ dest, registry, saved, cur }]
+  // name -> [{ dest, registry, entry, saved, cur }]
   const copies = new Map();
   const registries = [];
   for (const { base, global } of scopes(opts)) {
@@ -707,8 +1144,9 @@ async function sync(opts, available) {
     }
   }
 
-  // 레포별로 반영할 스킬을 모은다: repo -> [{ name, skill, from, list }]
-  const plans = new Map();
+  const ready = [];
+  const diverged = [];
+  const conflicted = [];
   for (const [name, list] of copies) {
     const skill = available.get(name);
     const src = hashDir(skill.dir);
@@ -716,15 +1154,41 @@ async function sync(opts, available) {
     if (!edited.length) continue;
     const variants = new Set(edited.map((c) => c.cur));
     if (variants.size > 1) {
-      console.log(`! ${name}: 사본들이 서로 다르게 수정됨, 건너뜀`);
-      for (const c of edited) console.log(`    ${agentOf(c.dest)}  ${shortPath(c.dest)}  (${c.cur})`);
+      diverged.push({ name, skill, edited });
       continue;
     }
     const from = edited[0];
+    const others = list.filter((c) => c.cur !== from.cur);
     if (from.saved !== src && !opts.force) {
-      console.log(`! ${name}: 원본도 설치 이후 바뀜 (${from.saved} → ${src}), --force로 로컬 내용으로 덮어쓰기`);
+      conflicted.push({ name, skill, from, list, src, others });
       continue;
     }
+    ready.push({ name, skill, from, list, src, others });
+  }
+  return { registries, ready, diverged, conflicted };
+}
+
+function printSyncWarnings(plan) {
+  for (const { name, edited } of plan.diverged) {
+    console.log(`! ${name}: 사본들이 서로 다르게 수정됨, 건너뜀`);
+    for (const c of edited) console.log(`    ${agentOf(c.dest)}  ${shortPath(c.dest)}  (${c.cur})`);
+  }
+  for (const { name, from, src } of plan.conflicted) {
+    console.log(`! ${name}: 원본도 설치 이후 바뀜 (${from.saved} → ${src}), --force로 로컬 내용으로 덮어쓰기`);
+  }
+}
+
+// 설치본 중 레지스트리 hash와 현재 내용이 다른(=로컬에서 고친) 스킬을 원본 레포에 커밋·푸시한다.
+// 원본도 설치 이후 바뀌었으면 양쪽 수정이므로 --force 없이는 건너뛴다.
+// 푸시 직전에는 실제 클론된 최신 원격 hash와 한 번 더 비교해 stale ROOT 기준 회귀 푸시를 차단한다.
+// 푸시 후에는 같은 스킬의 다른 설치 사본도 새 내용으로 맞추고 레지스트리 hash를 갱신한다.
+async function sync(opts, available) {
+  const plan = planSync(opts, available);
+  printSyncWarnings(plan);
+
+  // 레포별로 반영할 스킬을 모은다: repo -> [{ name, skill, from, list }]
+  const plans = new Map();
+  for (const { name, skill, from, list, src, others } of plan.ready) {
     // 설치본에 없는 파일은 레포에서 지워진다. 사본이 불완전한 경우가 많아 확인을 받는다.
     const local = listFiles(from.dest);
     const deleted = [...listFiles(skill.dir)].filter((f) => !local.has(f)).sort();
@@ -747,7 +1211,6 @@ async function sync(opts, available) {
     }
     const repo = skill.private ? PRIVATE_REPO : PUBLIC_REPO;
     console.log(`↑ ${name}${skill.private ? " 🔒" : ""}  ${src} → ${from.cur}`);
-    const others = list.filter((c) => c.cur !== from.cur);
     const w = Math.max(...[from, ...others].map((c) => agentOf(c.dest).length));
     console.log(`    출처  ${agentOf(from.dest).padEnd(w)}  ${shortPath(from.dest)}`);
     others.forEach((c, i) => console.log(`    ${i ? "    " : "전파"}  ${agentOf(c.dest).padEnd(w)}  ${shortPath(c.dest)}`));
@@ -759,18 +1222,48 @@ async function sync(opts, available) {
 
   for (const [repo, items] of plans) {
     const dir = cloneForPush(repo);
-    for (const { name, from } of items) copySkill({ dir: from.dest }, path.join(dir, name));
-    git(dir, ["add", "-A", ...items.map((i) => i.name)]);
-    if (!git(dir, ["status", "--porcelain"])) {
-      console.log(`= ${repo}: 원격과 같아 커밋할 것이 없음`);
-    } else {
-      const msg = opts.message || `sync: ${items.map((i) => i.name).join(", ")} (${os.hostname()})`;
-      git(dir, ["commit", "-q", "-m", msg]);
-      git(dir, ["push", "-q", "origin", "HEAD"], { stdio: ["ignore", "pipe", "pipe"] });
-      console.log(`✓ ${repo}: ${git(dir, ["log", "-1", "--format=%h %s"])}`);
+    const toPush = [];
+    const syncCopies = [];
+    for (const item of items) {
+      const { name, from } = item;
+      const remoteSkillDir = path.join(dir, name);
+      if (!fs.existsSync(remoteSkillDir)) {
+        if (!opts.force) {
+          console.log(`! ${name}: 원격 레포에서 삭제된 스킬입니다 (--force로 다시 올리기)`);
+          continue;
+        }
+      } else {
+        const remoteHash = hashDir(remoteSkillDir);
+        if (from.cur === remoteHash) {
+          syncCopies.push(item);
+          continue;
+        }
+        if (from.saved !== remoteHash && !opts.force) {
+          console.log(`! ${name}: 원격 레포가 설치 이후 바뀜 (${from.saved} → ${remoteHash}), --force로 로컬 내용으로 덮어쓰기`);
+          continue;
+        }
+      }
+      copySkill({ dir: from.dest }, remoteSkillDir);
+      toPush.push(item);
+      syncCopies.push(item);
     }
+
+    if (toPush.length) {
+      git(dir, ["add", "-A", ...toPush.map((i) => i.name)]);
+      if (!git(dir, ["status", "--porcelain"])) {
+        console.log(`= ${repo}: 원격과 같아 커밋할 것이 없음`);
+      } else {
+        const msg = opts.message || `sync: ${toPush.map((i) => i.name).join(", ")} (${os.hostname()})`;
+        git(dir, ["commit", "-q", "-m", msg]);
+        git(dir, ["push", "-q", "origin", "HEAD"], { stdio: ["ignore", "pipe", "pipe"] });
+        console.log(`✓ ${repo}: ${git(dir, ["log", "-1", "--format=%h %s"])}`);
+      }
+    } else if (syncCopies.length) {
+      console.log(`= ${repo}: 원격과 같아 커밋할 것이 없음`);
+    }
+
     // 푸시한 내용을 기준으로 다른 사본을 맞추고 hash를 기록한다.
-    for (const { name, list } of items) {
+    for (const { name, list } of syncCopies) {
       const pushed = { dir: path.join(dir, name), private: available.get(name).private };
       const hash = hashDir(pushed.dir);
       for (const c of list) {
@@ -785,7 +1278,7 @@ async function sync(opts, available) {
       }
     }
   }
-  for (const registry of registries) saveRegistry(registry);
+  for (const registry of plan.registries) saveRegistry(registry);
 }
 
 // README 목록 표에 스킬 행을 이름순으로 끼워 넣는다. 표가 없거나 이미 있으면 그대로 둔다.
@@ -884,7 +1377,7 @@ async function add(opts, available, { privateChecked }) {
     picked = idx.map((i) => candidates[i]);
   }
   let toPrivate = !!opts.toPrivate;
-  if (!opts.toPrivate && !opts.yes && process.stdin.isTTY && process.stdout.isTTY) {
+  if (!opts.toPrivate && opts.private !== false && !opts.yes && process.stdin.isTTY && process.stdout.isTTY) {
     const [r] = await select("올릴 레포", [
       { label: "공개", hint: PUBLIC_REPO },
       { label: "🔒 비공개", hint: PRIVATE_REPO },
@@ -1029,9 +1522,9 @@ async function remove(opts) {
   for (const registry of registries.values()) saveRegistry(registry);
 }
 
-// 레지스트리에 기록된 사본을 스킬 이름별로 묶어 보여준다. 원본 레포는 받지 않으므로
-// 업데이트 여부는 알 수 없고, 기록된 hash와 비교한 로컬 수정·폴더 누락만 표시한다.
-function listInstalled(opts) {
+// 레지스트리에 기록된 사본을 스킬 이름별로 묶어 보여준다. CLI list는 원본 레포를 받지 않으므로
+// 기록된 hash와 비교한 로컬 수정·폴더 누락만 표시하고, TUI에서 available이 전달된 경우에만 업데이트 가능도 표시한다.
+function listInstalled(opts, available = null) {
   const scopeList = scopes(opts);
   const agents = opts.explicitAgents ? opts.agents : Object.keys(TARGETS);
   const dirs = new Set(scopeList.flatMap(({ base, global }) => targetDirs(base, global, agents)));
@@ -1047,11 +1540,23 @@ function listInstalled(opts) {
   // 설치 TUI와 같이 공개 → 비공개 순, 그 안에서는 이름순.
   const isPrivate = (name) => byName.get(name)[0].source === PRIVATE_REPO;
   const names = [...byName.keys()].sort((a, b) => isPrivate(a) - isPrivate(b) || a.localeCompare(b));
+  const srcHashes = new Map();
+  const srcHashOf = (name) => {
+    if (!srcHashes.has(name)) srcHashes.set(name, hashDir(available.get(name).dir));
+    return srcHashes.get(name);
+  };
   for (const [i, name] of names.entries()) {
     const list = byName.get(name);
     console.log(`${i + 1}. ${isPrivate(name) ? "🔒 " : ""}${name}`);
     for (const e of list.sort((a, b) => a.dir.localeCompare(b.dir))) {
-      const state = !fs.existsSync(e.dir) ? "폴더 없음" : hashDir(e.dir) !== e.hash ? "로컬 수정됨" : e.hash;
+      let state;
+      if (!fs.existsSync(e.dir)) state = "폴더 없음";
+      else {
+        const cur = hashDir(e.dir);
+        if (cur !== e.hash) state = "로컬 수정됨";
+        else if (available?.has(e.name) && cur !== srcHashOf(e.name)) state = "업데이트 가능";
+        else state = e.hash;
+      }
       console.log(`   ${tilde(e.dir)}  (${state}, ${(e.updatedAt || "").slice(0, 10)})`);
     }
   }
@@ -1067,10 +1572,17 @@ if (require.main === module) {
 module.exports = {
   TARGETS,
   STATES,
+  stripAnsi,
   displayWidth,
+  visibleWidth,
   formatSkillBadge,
   inspectSkillStates,
+  inspectInteractiveSummary,
+  collectUpdateSummary,
   select,
+  input,
+  repoUrls,
+  fetchRepoAsync,
   hashDir,
   loadRegistry,
   saveRegistry,
@@ -1080,4 +1592,10 @@ module.exports = {
   scopes,
   targetDirs,
   prompt,
+  planSync,
+  runInteractive,
+  update,
+  sync,
+  remove,
+  listInstalled,
 };

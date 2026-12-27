@@ -23,7 +23,7 @@
 Node 18+만 있으면 된다. 별도 npm 배포 없이 GitHub에서 바로 실행한다.
 
 ```bash
-# TUI로 스킬 · 범위(프로젝트/전역) · 위치(claude/agents/pi/antigravity, 직접 체크) 선택
+# TUI 허브로 설치 · 업데이트 · 동기화 · 추가 · 삭제 · 목록 선택
 npx github:preinpost/skills
 
 # 묻지 않고 모든 스킬을 ./.claude/skills, ./.agents/skills 에 설치
@@ -41,6 +41,8 @@ npx github:preinpost/skills -a antigravity -g  # ~/.gemini/config/skills (프로
 npx github:preinpost/skills --list
 npx github:preinpost/skills -g --force
 ```
+
+인자 없이 실행하면 터미널 TUI 첫 화면에서 6개 작업(`설치`, `업데이트`, `동기화`, `추가`, `삭제`, `목록`)을 상태 배지(`↑ N개`, `! N개`, `+ N개`, `N개`)와 함께 고를 수 있다. `업데이트`·`동기화`는 대상 스킬이 기본 전체 선택된 체크리스트로 먼저 확인받고(`동기화` 커밋 메시지는 Enter로 기본값 사용 또는 직접 입력), `npx`로 실행할 때는 공개/비공개 레포의 최신 내용을 병렬로 받아온다(오프라인·실패 시 번들 내용으로 폴백, `SKILLS_OFFLINE=1`로 원격 조회 생략).
 
 [vercel-labs/skills](https://github.com/vercel-labs/skills) CLI로도 설치할 수 있다: `npx skills add preinpost/skills`
 
@@ -122,7 +124,7 @@ npx github:preinpost/skills list orchestrator -g
 
 ### 비공개 스킬
 
-비공개 레포 [`preinpost/skills-private`](https://github.com/preinpost/skills-private)에 접근 권한이 있으면(`gh auth login` 또는 SSH 키) 같은 명령으로 그 레포의 스킬도 `🔒`로 함께 표시·설치된다. 권한이 없으면 묻지 않고 건너뛴다. 다른 레포를 쓰려면 `SKILLS_PRIVATE_REPO=owner/repo`, 끄려면 `--no-private`.
+비공개 레포 [`preinpost/skills-private`](https://github.com/preinpost/skills-private)에 접근 권한이 있으면(`gh auth login` 또는 SSH 키) 같은 명령으로 그 레포의 스킬도 `🔒`로 함께 표시·설치된다. 권한이 없으면 묻지 않고 건너뛴다. 다른 레포를 쓰려면 `SKILLS_PUBLIC_REPO` / `SKILLS_PRIVATE_REPO` 환경 변수(`owner/repo` 또는 로컬 경로/URL), 비공개 레포만 끄려면 `--no-private`, 모든 원격 조회를 끄려면 `SKILLS_OFFLINE=1`.
 
 Pi에서 스킬을 수정한 뒤에는 `/reload`로 다시 읽는다.
 
