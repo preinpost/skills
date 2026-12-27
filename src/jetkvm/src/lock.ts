@@ -12,8 +12,14 @@ interface LockInfo {
   persistent?: boolean;
 }
 
-export function hostHash(hostKey: string): string {
-  return createHash("sha256").update(hostKey).digest("hex").slice(0, 16);
+/** Canonical lock key: a `device:<id>` key or a host URL, lowercased, without trailing slashes on URLs. */
+export function normalizeLockKey(hostOrKey: string): string {
+  const key = hostOrKey.trim().toLowerCase();
+  return key.startsWith("device:") ? key : key.replace(/\/+$/, "");
+}
+
+export function hostHash(hostOrKey: string): string {
+  return createHash("sha256").update(normalizeLockKey(hostOrKey)).digest("hex").slice(0, 16);
 }
 
 function isPidAlive(pid: number): boolean {
@@ -50,11 +56,11 @@ function tryClearStaleLock(lockPath: string): void {
 }
 
 export async function acquireDeviceLock(
-  hostKey: string,
+  hostOrKey: string,
   timeoutMs: number,
   opts?: { persistent?: boolean },
 ): Promise<() => void> {
-  const hash = hostHash(hostKey);
+  const hash = hostHash(hostOrKey);
   const lockPath = path.join(os.tmpdir(), `jetkvm-${hash}.lock`);
   const deadline = Date.now() + timeoutMs;
 

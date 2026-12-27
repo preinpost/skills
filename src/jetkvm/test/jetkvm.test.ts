@@ -7,17 +7,29 @@ import { describe, it } from "node:test";
 import {
   MOD_LALT,
   MOD_LCTRL,
+  MOD_LMETA,
   MOD_LSHIFT,
+  MOD_RALT,
+  MOD_RCTRL,
   MacroStep,
+  buildDynamicKeymapFromLayoutData,
   combosToMacroSteps,
+  decodeKeyboardLedState,
+  decodeMacroState,
+  encodeCancelMacroReport,
   encodeKeyboardReport,
   encodeMacroReport,
   encodePointerReport,
+  encodeRelativeMouseReport,
+  encodeTypeTextMessages,
+  encodeWheelReport,
   expandEscapes,
+  mouseButtonMask,
   parseKeyCombo,
+  splitUtf8ByByteLimit,
   textToMacroSteps,
 } from "../src/hid.js";
-import { acquireDeviceLock } from "../src/lock.js";
+import { acquireDeviceLock, hostHash, normalizeLockKey } from "../src/lock.js";
 import {
   JetKvmProxyServer,
   ProxyClient,
@@ -29,8 +41,12 @@ import { loginLocal } from "../src/session.js";
 import {
   H264AccessUnit,
   H264Depacketizer,
+  H264Recorder,
+  ScreenSettleTracker,
   buildAvcc,
   cropPng,
+  decodeAnnexBToLuma,
+  decodeAnnexBToThumb,
   decodePng,
   encodePng,
   nalsToAvccSample,
@@ -38,6 +54,47 @@ import {
   thumbDiffFraction,
 } from "../src/video.js";
 import WebSocket from "ws";
+
+/** Encode a gray image as one baseline H.264 IDR frame of raw (I_PCM) macroblocks. Dimensions are multiples of 16. */
+function encodePcmKeyframe(width: number, height: number, lumaAt: (x: number, y: number) => number): Buffer {
+  class Bits {
+    readonly bytes: number[] = [];
+    private count = 0;
+    u(n: number, value: number): this {
+      for (let i = n - 1; i >= 0; i--) {
+        if (this.count % 8 === 0) this.bytes.push(0);
+        this.bytes[this.bytes.length - 1] |= ((value >> i) & 1) << (7 - (this.count % 8));
+        this.count++;
+      }
+      return this;
+    }
+    ue(value: number): this {
+      const len = 32 - Math.clz32(value + 1);
+      return this.u(len - 1, 0).u(len, value + 1);
+    }
+    align(): this {
+      while (this.count % 8 !== 0) this.u(1, 0);
+      return this;
+    }
+  }
+  const mbW = width / 16;
+  const mbH = height / 16;
+  const sps = new Bits().u(8, 0x67).u(8, 66).u(8, 0xc0).u(8, 30);
+  sps.ue(0).ue(0).ue(2).ue(1).u(1, 0).ue(mbW - 1).ue(mbH - 1).u(1, 1).u(1, 1).u(1, 0).u(1, 0).u(1, 1).align();
+  const pps = new Bits().u(8, 0x68);
+  pps.ue(0).ue(0).u(2, 0).ue(0).ue(0).ue(0).u(3, 0).ue(0).ue(0).ue(0).u(1, 1).u(2, 0).u(1, 1).align();
+  const idr = new Bits().u(8, 0x65);
+  idr.ue(0).ue(7).ue(0).u(4, 0).ue(0).u(2, 0).ue(0).ue(1);
+  for (let mb = 0; mb < mbW * mbH; mb++) {
+    const x0 = (mb % mbW) * 16;
+    const y0 = Math.floor(mb / mbW) * 16;
+    idr.ue(25).align();
+    for (let i = 0; i < 256; i++) idr.u(8, lumaAt(x0 + (i % 16), y0 + (i >> 4)));
+    for (let i = 0; i < 128; i++) idr.u(8, 128);
+  }
+  idr.u(1, 1).align();
+  return Buffer.concat([sps, pps, idr].flatMap((b) => [Buffer.from([0, 0, 0, 1]), Buffer.from(b.bytes)]));
+}
 
 describe("HID encoding", () => {
   it("expands only \\n, \\t, \\\\ with expandEscapes", () => {
@@ -86,6 +143,179 @@ describe("HID encoding", () => {
     const pkt = encodeKeyboardReport(MOD_LCTRL, [0x06, 0x04]);
     assert.equal(pkt.length, 8);
     assert.deepEqual([...pkt], [0x02, MOD_LCTRL, 0x06, 0x04, 0, 0, 0, 0]);
+  });
+
+  it("encodes wheel and relative mouse reports as clamped int8", () => {
+    assert.deepEqual([...encodeWheelReport(-1)], [0x04, 0xff, 0]);
+    assert.deepEqual([...encodeWheelReport(3, -2)], [0x04, 3, 0xfe]);
+    assert.deepEqual([...encodeWheelReport(1000, -1000)], [0x04, 0x7f, 0x81]);
+    assert.deepEqual([...encodeRelativeMouseReport(5, -5)], [0x06, 5, 0xfb, 0]);
+    assert.deepEqual([...encodeRelativeMouseReport(-300, 300, 0x1f)], [0x06, 0x81, 0x7f, 0x1f]);
+  });
+
+  it("writes the macro run ID and encodes cancel", () => {
+    const steps: MacroStep[] = [{ modifier: 0, keys: [4], delayMs: 20 }];
+    assert.equal(encodeMacroReport(steps)[1], 1);
+    assert.equal(encodeMacroReport(steps, true)[1], 1);
+    assert.equal(encodeMacroReport(steps, false)[1], 0);
+    assert.equal(encodeMacroReport(steps, 200)[1], 200);
+    assert.equal(encodeMacroReport(steps, 0x1ff)[1], 0xff);
+    assert.deepEqual([...encodeCancelMacroReport()], [0x08]);
+  });
+
+  it("splits UTF-8 text only between code points", () => {
+    const text = "a한🎉é끝";
+    for (let limit = 4; limit <= 14; limit++) {
+      const pieces = splitUtf8ByByteLimit(text, limit);
+      assert.equal(pieces.join(""), text);
+      for (const piece of pieces) {
+        assert.ok(Buffer.byteLength(piece) <= limit);
+        assert.equal(Buffer.from(piece).toString("utf8"), piece);
+      }
+    }
+    assert.deepEqual(splitUtf8ByByteLimit("한글", 3), ["한", "글"]);
+    assert.deepEqual(splitUtf8ByByteLimit("", 10), []);
+    assert.throws(() => splitUtf8ByByteLimit("🎉", 3), RangeError);
+  });
+
+  it("encodes TypeText messages with flags, delay and run ID", () => {
+    assert.deepEqual(encodeTypeTextMessages(""), []);
+    const [single] = encodeTypeTextMessages("한", { run: 9, delayMs: 0x0102 });
+    assert.deepEqual([...single.payloads[0]], [0x0a, 0x07, 9, 1, 2, 0xed, 0x95, 0x9c]);
+
+    const [run] = encodeTypeTextMessages("가나다", { maxChunkBytes: 4 });
+    assert.deepEqual(run.payloads.map((p) => p[1]), [0x03, 0x01, 0x05]);
+    assert.deepEqual(run.payloads.map((p) => p.subarray(5).toString("utf8")), ["가", "나", "다"]);
+
+    const [typed] = encodeTypeTextMessages("x".repeat(5000), { paste: false });
+    assert.deepEqual(typed.payloads.map((p) => p[1]), [0x02, 0x04]);
+    assert.ok(typed.payloads.every((p) => p.length - 5 <= 4096)); // Mini ring size
+
+    // The device sees each run alone, so a CR LF or a combining mark must not straddle two runs.
+    const normalized = encodeTypeTextMessages("a\r\nbe\u0301", { maxRunBytes: 2 });
+    assert.deepEqual(normalized.map((r) => r.payloads[0].subarray(5).toString("utf8")), ["a\n", "b", "é"]);
+  });
+
+  it("splits text above the Mini paste limit into runs with wrapping IDs", () => {
+    const text = "한글🎉".repeat(15_000); // 150,000 bytes
+    const runs = encodeTypeTextMessages(text, { run: 254 });
+    assert.deepEqual(runs.map((r) => r.run), [254, 255, 1]);
+    let joined = "";
+    for (const { run, payloads } of runs) {
+      let bytes = 0;
+      payloads.forEach((p, i) => {
+        assert.equal(p[2], run);
+        assert.equal(p[1], 1 | (i === 0 ? 2 : 0) | (i === payloads.length - 1 ? 4 : 0));
+        assert.ok(p.length - 5 <= 12 * 1024);
+        bytes += p.length - 5;
+        joined += new TextDecoder("utf-8", { fatal: true }).decode(p.subarray(5));
+      });
+      assert.ok(bytes <= 60 * 1024);
+    }
+    assert.equal(joined, text);
+  });
+
+  it("decodes keyboard LED and macro state messages", () => {
+    assert.deepEqual(decodeKeyboardLedState(Buffer.from([0x32, 0x42])), {
+      raw: 0x42,
+      numLock: false,
+      capsLock: true,
+      scrollLock: false,
+      compose: false,
+      kana: false,
+      shift: true,
+    });
+    const led = decodeKeyboardLedState(Buffer.from([0x32, 0x1d]));
+    assert.ok(led?.numLock && led.scrollLock && led.compose && led.kana && !led.capsLock && !led.shift);
+    assert.equal(decodeKeyboardLedState(Buffer.from([0x32])), null);
+    assert.equal(decodeKeyboardLedState(Buffer.from([0x33, 1])), null);
+
+    assert.deepEqual(decodeMacroState(Buffer.from([0x34, 1, 7])), { running: true, run: 7 });
+    assert.deepEqual(decodeMacroState(Buffer.from([0x34, 0, 7])), { running: false, run: 7 });
+    assert.equal(decodeMacroState(Buffer.from([0x34, 1])), null);
+  });
+
+  it("supports Korean, media and modifier-only keys", () => {
+    for (const [name, code] of [["Hangeul", 0x90], ["Lang1", 0x90], ["Hanja", 0x91], ["Power", 0x66], ["VolUp", 0x80]] as const) {
+      assert.deepEqual(parseKeyCombo(name), { modifier: 0, keys: [code] });
+    }
+    for (const [name, modifier] of [
+      ["RightAlt", MOD_RALT],
+      ["AltRight", MOD_RALT],
+      ["LeftAlt", MOD_LALT],
+      ["RightCtrl", MOD_RCTRL],
+      ["LeftMeta", MOD_LMETA],
+      ["Super", MOD_LMETA],
+      ["Ctrl+Shift", MOD_LCTRL | MOD_LSHIFT],
+    ] as const) {
+      assert.deepEqual(parseKeyCombo(name), { modifier, keys: [] });
+    }
+    assert.deepEqual(combosToMacroSteps(["RightAlt"], "en-US", 70), [
+      { modifier: MOD_RALT, keys: [], delayMs: 70 },
+      { modifier: 0, keys: [], delayMs: 30 },
+    ]);
+  });
+
+  it("maps five mouse buttons and their aliases", () => {
+    const masks: Array<[number, string[]]> = [
+      [0, ["none", "release"]],
+      [1, ["left", "L", "1"]],
+      [2, ["right", "r", "2"]],
+      [4, ["middle", "m", "3"]],
+      [8, ["back", "x1", "4"]],
+      [16, ["Forward", "x2", "5"]],
+    ];
+    for (const [mask, names] of masks) {
+      for (const name of names) assert.equal(mouseButtonMask(name), mask, name);
+    }
+    assert.throws(() => mouseButtonMask("6"), /Unknown mouse button/);
+  });
+
+  it("types with a firmware layout, including dead keys", () => {
+    const layout = buildDynamicKeymapFromLayoutData("de-DE", {
+      chars: {
+        // Format of getKeyboardLayoutData
+        z: [{ key: "KeyY" }],
+        "@": [{ key: "KeyQ", modifiers: ["AltRight"] }],
+        ê: [{ key: "Backquote" }, { key: "KeyE" }],
+        "<": [{ key: "IntlBackslash" }],
+        // Other accepted forms
+        A: { keyCode: 0x04, shift: true },
+        "€": { key: "KeyE", altGr: true },
+        "{": [{ keyCode: 0x24, modifier: MOD_RALT }],
+        // One unknown stroke drops the character
+        "?": [{ key: "Backquote" }, { key: "NoSuchKey" }],
+        "!": [{ key: "Digit1", modifiers: ["NoSuchModifier"] }],
+      },
+    });
+    const strokes = (text: string) =>
+      textToMacroSteps(text, layout)
+        .filter((s) => s.keys.length > 0)
+        .map((s) => [s.modifier, s.keys[0]]);
+    assert.deepEqual(strokes("z@<A€{\n"), [
+      [0, 0x1c],
+      [MOD_RALT, 0x14],
+      [0, 0x64],
+      [MOD_LSHIFT, 0x04],
+      [MOD_RALT, 0x08],
+      [MOD_RALT, 0x24],
+      [0, 0x28],
+    ]);
+    assert.deepEqual(strokes("e\u0302"), [[0, 0x35], [0, 0x08]]); // decomposed input
+    assert.equal(textToMacroSteps("ê", layout).length, 4); // each stroke is released
+    assert.throws(() => textToMacroSteps("?", layout), /not supported in keyboard layout de-DE/);
+    assert.throws(() => textToMacroSteps("!", layout), /not supported/);
+    assert.throws(() => buildDynamicKeymapFromLayoutData("x", null), /no "chars" map/);
+    assert.throws(() => buildDynamicKeymapFromLayoutData("x", { chars: {} }), /no usable characters/);
+  });
+
+  it("applies a custom key hold time", () => {
+    const hold = (delayMs: number, holdMs?: number) => textToMacroSteps("a", "en-US", delayMs, { holdMs })[0].delayMs;
+    assert.equal(hold(6), 10); // default floor
+    assert.equal(hold(6, 6), 6);
+    assert.equal(hold(6, 0), 1);
+    assert.equal(hold(6, 9999), 2000);
+    assert.equal(textToMacroSteps("a", "en-US", 6, { holdMs: 3 })[1].delayMs, 6);
   });
 });
 
@@ -212,6 +442,96 @@ describe("H264Depacketizer", () => {
     const b = Buffer.from([10, 50, 10, 80]);
     assert.equal(thumbDiffFraction(a, b), 0.5);
   });
+
+  it("extracts luma cropped to the display size", async () => {
+    const pixel = (x: number, y: number) => 16 + ((x * 3 + y * 7) % 200);
+    const { width, height, luma } = await decodeAnnexBToLuma(encodePcmKeyframe(320, 192, pixel), 318, 180);
+    assert.equal(width, 318);
+    assert.equal(height, 180);
+    const expected = new Uint8Array(318 * 180);
+    for (let y = 0; y < 180; y++) for (let x = 0; x < 318; x++) expected[y * 318 + x] = pixel(x, y);
+    assert.deepEqual(luma, expected);
+  });
+
+  it("isolates thumbnail diffs to the region of interest", async () => {
+    const screen = (box?: { x: number; y: number }) =>
+      encodePcmKeyframe(320, 192, (x, y) =>
+        box && x >= box.x && x < box.x + 40 && y >= box.y && y < box.y + 20 ? 220 : 40,
+      );
+    const base = screen();
+    const clock = screen({ x: 270, y: 150 }); // bottom-right corner
+    const dialog = screen({ x: 20, y: 20 });
+    const diff = async (a: Buffer, b: Buffer, area?: string) =>
+      thumbDiffFraction(await decodeAnnexBToThumb(a, 320, 180, area), await decodeAnnexBToThumb(b, 320, 180, area));
+
+    assert.ok((await diff(base, clock)) > 0);
+    for (const area of ["top-left", "160x90+0+0"]) {
+      assert.equal(await diff(base, clock, area), 0);
+      assert.ok((await diff(base, dialog, area)) > 0);
+    }
+    assert.equal((await decodeAnnexBToThumb(base, 320, 180, "top-left")).length, 64 * 36);
+    await assert.rejects(decodeAnnexBToThumb(base, 320, 180, "160x90+200+0"), /outside image bounds/);
+  });
+
+  it("reports a screen as settled only after a change and a quiet period", () => {
+    const tracker = new ScreenSettleTracker({ threshold: 0.02, settleMs: 500 });
+    const quiet = { changed: false, settled: false, changedAt: null, lastChangeAt: null };
+    assert.deepEqual(tracker.update(0, 0), quiet);
+    assert.deepEqual(tracker.update(0.01, 5000), quiet);
+    assert.deepEqual(tracker.update(0.02, 5100), { changed: true, settled: false, changedAt: 5100, lastChangeAt: 5100 });
+    assert.equal(tracker.update(0, 5500).settled, false);
+    assert.deepEqual(tracker.update(0.5, 5700), { changed: true, settled: false, changedAt: 5100, lastChangeAt: 5700 });
+    assert.equal(tracker.update(0, 6199).settled, false);
+    assert.deepEqual(tracker.update(0, 6200), { changed: true, settled: true, changedAt: 5100, lastChangeAt: 5700 });
+    assert.equal(tracker.update(0.5, 6300).settled, false);
+
+    const immediate = new ScreenSettleTracker({ threshold: 0.02, settleMs: 0 });
+    assert.equal(immediate.update(0, 0).settled, false);
+    assert.equal(immediate.update(0.1, 10).settled, true);
+  });
+
+  it("records Annex-B from the first keyframe", async () => {
+    const start = Buffer.from([0, 0, 0, 1]);
+    const sps = Buffer.from([0x67, 0x42, 0x00, 0x1f]);
+    const pps = Buffer.from([0x68, 0xce, 0x3c, 0x80]);
+    const idr = Buffer.from([0x65, 0xaa]);
+    const slice = Buffer.from([0x41, 0xbb]);
+    const key: H264AccessUnit = {
+      nals: [idr],
+      sps,
+      pps,
+      isKeyframe: true,
+      annexB: Buffer.concat([start, sps, start, pps, start, idr]),
+    };
+    const delta: H264AccessUnit = { nals: [slice], sps, pps, isKeyframe: false, annexB: Buffer.concat([start, slice]) };
+    const bareKey: H264AccessUnit = { ...key, annexB: Buffer.concat([start, idr]) };
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "jetkvm-rec-test-"));
+    try {
+      const outPath = path.join(tmpDir, "out.h264");
+      const rec = new H264Recorder(outPath);
+      assert.equal(rec.pushUnit(delta, 500), false);
+      assert.equal(rec.stats().started, false);
+      assert.equal(rec.pushUnit(key, 1000), true);
+      assert.equal(rec.pushUnit(delta, 1033), true);
+      assert.equal(rec.pushUnit(bareKey, 1066), true);
+      const expected = Buffer.concat([key.annexB, delta.annexB, key.annexB]);
+      const result = await rec.close();
+      assert.deepEqual(result, {
+        outPath,
+        started: true,
+        frameCount: 3,
+        keyframeCount: 2,
+        bytesWritten: expected.length,
+        durationMs: 66,
+      });
+      assert.deepEqual(fs.readFileSync(outPath), expected);
+      assert.equal(rec.pushUnit(key, 2000), false);
+      assert.deepEqual(await rec.close(), result);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Cross-platform lock & loginLocal", () => {
@@ -222,6 +542,23 @@ describe("Cross-platform lock & loginLocal", () => {
     release();
     const release2 = await acquireDeviceLock(key, 1000);
     release2();
+  });
+
+  it("normalizes device and URL lock keys", async () => {
+    assert.equal(normalizeLockKey(" device:ABC-123 "), "device:abc-123");
+    assert.equal(normalizeLockKey("Device:abc-123"), "device:abc-123");
+    assert.equal(normalizeLockKey("HTTP://JetKVM.local//"), "http://jetkvm.local");
+    assert.equal(hostHash("device:ABC-123"), hostHash("device:abc-123"));
+    assert.notEqual(hostHash("device:abc-123"), hostHash("http://device:abc-123"));
+    assert.equal(hostHash("http://JetKVM.local/"), hostHash("http://jetkvm.local"));
+
+    const id = `Unit-${process.pid}-${Date.now()}`;
+    const release = await acquireDeviceLock(`device:${id}`, 1000);
+    try {
+      await assert.rejects(() => acquireDeviceLock(`device:${id.toLowerCase()}`, 200), /Timed out/);
+    } finally {
+      release();
+    }
   });
 
   it("sends Origin header on /auth/login-local and extracts authToken", async () => {

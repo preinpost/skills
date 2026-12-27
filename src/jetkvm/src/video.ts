@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 import zlib from "node:zlib";
 import { H264Decoder } from "h264decoder";
+import { rgbToLuma } from "./optical.js";
 
 const START_CODE = Buffer.from([0x00, 0x00, 0x00, 0x01]);
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -494,6 +496,8 @@ function runFfmpeg(args: string[], stdinData?: Buffer): Promise<Buffer> {
       else reject(new Error(`ffmpeg exited ${code}: ${Buffer.concat(stderrChunks).toString("utf8").trim()}`));
     });
 
+    // ffmpeg may exit before it reads all input (EPIPE); its exit code reports the failure.
+    proc.stdin.on("error", () => {});
     if (stdinData) proc.stdin.end(stdinData);
     else proc.stdin.end();
   });
@@ -511,14 +515,18 @@ export async function decodeAnnexBToPngBuffer(
     return { png, width: frame.width, height: frame.height };
   }
 
-  // Fallback to system ffmpeg if stream uses an H.264 profile unsupported by TinyH264 WASM.
+  const { png, decoded } = await decodeAnnexBWithFfmpeg(annexB);
+  return { png, width: decoded.width || (displayWidth ?? 0), height: decoded.height || (displayHeight ?? 0) };
+}
+
+/** Fallback for streams whose H.264 profile TinyH264 WASM does not support. */
+async function decodeAnnexBWithFfmpeg(annexB: Buffer): Promise<{ png: Buffer; decoded: DecodedPng }> {
   try {
     const png = await runFfmpeg(
       ["-loglevel", "error", "-f", "h264", "-i", "pipe:0", "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"],
       annexB,
     );
-    const decoded = decodePng(png);
-    return { png, width: decoded.width || (displayWidth ?? 0), height: decoded.height || (displayHeight ?? 0) };
+    return { png, decoded: decodePng(png) };
   } catch (err) {
     throw new Error(
       `Failed to decode H.264 frame with bundled WASM decoder and ffmpeg fallback (${err instanceof Error ? err.message : String(err)})`,
@@ -537,22 +545,66 @@ export async function decodeAnnexBToPng(
   return { width, height };
 }
 
-/** Downscale an Annex-B H.264 keyframe to 64x36 raw 8-bit grayscale directly from the Y plane. */
-export async function decodeAnnexBToThumb(annexB: Buffer, displayWidth?: number, displayHeight?: number): Promise<Buffer> {
+/**
+ * Decode an Annex-B H.264 keyframe to 8-bit luma without an RGB or PNG step. The WASM path returns the
+ * stream's own Y plane (limited range, 16..235); the ffmpeg fallback computes luma from RGB (0..255).
+ */
+export async function decodeAnnexBToLuma(
+  annexB: Buffer,
+  displayWidth?: number,
+  displayHeight?: number,
+): Promise<{ width: number; height: number; luma: Uint8Array }> {
   const frame = decodeAnnexBWasm(annexB, displayWidth, displayHeight);
   if (frame) {
-    const tw = 64;
-    const th = 36;
-    const out = Buffer.alloc(tw * th);
-    for (let ty = 0; ty < th; ty++) {
-      const sy = Math.floor((ty * frame.height) / th);
-      const rowOff = sy * frame.codedWidth;
-      for (let tx = 0; tx < tw; tx++) {
-        const sx = Math.floor((tx * frame.width) / tw);
-        out[ty * tw + tx] = frame.yuv420[rowOff + sx];
-      }
+    const { width, height, codedWidth, yuv420 } = frame;
+    const luma = new Uint8Array(width * height);
+    for (let y = 0; y < height; y++) {
+      luma.set(yuv420.subarray(y * codedWidth, y * codedWidth + width), y * width);
     }
-    return out;
+    return { width, height, luma };
+  }
+
+  const { decoded } = await decodeAnnexBWithFfmpeg(annexB);
+  const { width, height, pixels, bpp } = decoded;
+  return { width, height, luma: rgbToLuma(pixels, width, height, bpp) };
+}
+
+const THUMB_WIDTH = 64;
+const THUMB_HEIGHT = 36;
+
+function sampleThumb(luma: Uint8Array, stride: number, rect: CropRect): Buffer {
+  const out = Buffer.alloc(THUMB_WIDTH * THUMB_HEIGHT);
+  for (let ty = 0; ty < THUMB_HEIGHT; ty++) {
+    const rowOff = (rect.y + Math.floor((ty * rect.h) / THUMB_HEIGHT)) * stride + rect.x;
+    for (let tx = 0; tx < THUMB_WIDTH; tx++) {
+      out[ty * THUMB_WIDTH + tx] = luma[rowOff + Math.floor((tx * rect.w) / THUMB_WIDTH)];
+    }
+  }
+  return out;
+}
+
+/**
+ * Downscale an Annex-B H.264 keyframe to 64x36 raw 8-bit grayscale directly from the Y plane.
+ * With `area` (see resolveCropRect), only that part of the screen is sampled.
+ */
+export async function decodeAnnexBToThumb(
+  annexB: Buffer,
+  displayWidth?: number,
+  displayHeight?: number,
+  area?: string,
+): Promise<Buffer> {
+  const frame = decodeAnnexBWasm(annexB, displayWidth, displayHeight);
+  if (frame) {
+    const rect = area
+      ? resolveCropRect(area, frame.width, frame.height)
+      : { x: 0, y: 0, w: frame.width, h: frame.height };
+    return sampleThumb(frame.yuv420, frame.codedWidth, rect);
+  }
+
+  if (area) {
+    const { decoded } = await decodeAnnexBWithFfmpeg(annexB);
+    const { width, height, pixels, bpp } = decoded;
+    return sampleThumb(rgbToLuma(pixels, width, height, bpp), width, resolveCropRect(area, width, height));
   }
 
   return runFfmpeg(
@@ -584,6 +636,142 @@ export function thumbDiffFraction(a: Buffer, b: Buffer): number {
     if (Math.abs(a[i] - b[i]) > 12) changed++;
   }
   return changed / len;
+}
+
+/**
+ * Tracks when a screen stops changing. Feed it the diff between consecutive frames: once a diff has reached
+ * `threshold`, the screen is settled after `settleMs` without another such diff. A later change unsettles it.
+ */
+export class ScreenSettleTracker {
+  private readonly threshold: number;
+  private readonly settleMs: number;
+  private changedAt: number | null = null;
+  private lastChangeAt: number | null = null;
+
+  constructor(opts: { threshold: number; settleMs: number }) {
+    this.threshold = opts.threshold;
+    this.settleMs = opts.settleMs;
+  }
+
+  /** `changed` is true from the first change on; `changedAt` is that change and `lastChangeAt` the latest. */
+  update(
+    diffFraction: number,
+    nowMs: number,
+  ): { changed: boolean; settled: boolean; changedAt: number | null; lastChangeAt: number | null } {
+    const changing = diffFraction >= this.threshold;
+    if (changing) {
+      this.changedAt ??= nowMs;
+      this.lastChangeAt = nowMs;
+    }
+    const settled =
+      this.lastChangeAt !== null &&
+      (this.settleMs <= 0 || (!changing && nowMs - this.lastChangeAt >= this.settleMs));
+    return {
+      changed: this.changedAt !== null,
+      settled,
+      changedAt: this.changedAt,
+      lastChangeAt: this.lastChangeAt,
+    };
+  }
+}
+
+export interface H264RecorderStats {
+  started: boolean;
+  frameCount: number;
+  keyframeCount: number;
+  bytesWritten: number;
+  /** Time from the first to the last recorded frame. */
+  durationMs: number;
+}
+
+/** Writes access units to a raw Annex-B .h264 file, starting at the first keyframe. */
+export class H264Recorder {
+  private readonly outPath: string;
+  private fd: number | null;
+  private frameCount = 0;
+  private keyframeCount = 0;
+  private bytesWritten = 0;
+  private firstMs = 0;
+  private lastMs = 0;
+
+  constructor(outPath: string) {
+    this.outPath = outPath;
+    this.fd = fs.openSync(outPath, "w");
+  }
+
+  /** Returns whether the unit was written. */
+  pushUnit(unit: H264AccessUnit, nowMs = Date.now()): boolean {
+    if (this.fd === null) return false;
+    if (this.frameCount === 0) {
+      if (!unit.isKeyframe) return false;
+      this.firstMs = nowMs;
+    }
+
+    let data = unit.annexB;
+    if (unit.isKeyframe) {
+      const params = Buffer.concat([START_CODE, unit.sps, START_CODE, unit.pps]);
+      if (!data.subarray(0, params.length).equals(params)) data = Buffer.concat([params, data]);
+    }
+    for (let off = 0; off < data.length; ) {
+      const written = fs.writeSync(this.fd, data, off);
+      off += written;
+      this.bytesWritten += written;
+    }
+    this.frameCount++;
+    if (unit.isKeyframe) this.keyframeCount++;
+    this.lastMs = nowMs;
+    return true;
+  }
+
+  stats(): H264RecorderStats {
+    return {
+      started: this.frameCount > 0,
+      frameCount: this.frameCount,
+      keyframeCount: this.keyframeCount,
+      bytesWritten: this.bytesWritten,
+      durationMs: Math.max(0, this.lastMs - this.firstMs),
+    };
+  }
+
+  async close(): Promise<H264RecorderStats & { outPath: string }> {
+    if (this.fd !== null) {
+      const fd = this.fd;
+      this.fd = null;
+      fs.closeSync(fd);
+    }
+    return { outPath: this.outPath, ...this.stats() };
+  }
+}
+
+/** Wrap a raw .h264 file in MP4 without re-encoding. Raw H.264 has no timestamps, so `fps` sets the speed. */
+export async function remuxH264ToMp4(h264Path: string, mp4Path: string, opts?: { fps?: number }): Promise<void> {
+  const fps = opts?.fps ?? 30;
+  if (!Number.isFinite(fps) || fps <= 0) {
+    throw new RangeError(`Invalid fps ${fps}`);
+  }
+  try {
+    await runFfmpeg([
+      "-loglevel",
+      "error",
+      "-y",
+      "-r",
+      String(fps),
+      "-f",
+      "h264",
+      "-i",
+      path.resolve(h264Path),
+      "-c:v",
+      "copy",
+      "-movflags",
+      "+faststart",
+      path.resolve(mp4Path),
+    ]);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new Error(`ffmpeg is required to create ${mp4Path} but was not found in PATH`);
+    }
+    throw err;
+  }
 }
 
 export interface CropRect {
