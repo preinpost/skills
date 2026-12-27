@@ -12,16 +12,24 @@ import {
 import WebSocket from "ws";
 import {
   HIDRPC_HANDSHAKE,
+  HIDRPC_KEYBOARD_LED_STATE,
   HIDRPC_MACRO_STATE,
+  KeyboardLedState,
   MAX_MACRO_STEPS,
   MacroStep,
+  decodeKeyboardLedState,
+  decodeMacroState,
+  encodeCancelMacroReport,
   encodeHandshake,
   encodeKeyboardReport,
   encodeMacroReport,
   encodePointerReport,
+  encodeRelativeMouseReport,
+  encodeTypeTextMessages,
+  encodeWheelReport,
 } from "./hid.js";
 import { acquireDeviceLock } from "./lock.js";
-import { H264AccessUnit, H264Depacketizer } from "./video.js";
+import { H264AccessUnit, H264Depacketizer, decodeAnnexBToLuma } from "./video.js";
 
 export interface SessionOptions {
   baseUrl: string;
@@ -30,6 +38,8 @@ export interface SessionOptions {
   timeoutMs?: number;
   verbose?: boolean;
   persistent?: boolean;
+  /** Device lock key such as `device:<id>`; defaults to `baseUrl`. */
+  lockKey?: string;
 }
 
 export interface VideoState {
@@ -129,6 +139,54 @@ export async function loginLocal(baseUrl: string, password: string, timeoutMs = 
   throw new Error("login succeeded but no authToken cookie was returned");
 }
 
+/** The Mini drops un-pasted text that does not fit its 4 KiB ring, so each such run is a single message. */
+const UNPASTED_RUN_BYTES = 4096;
+
+/** Generous upper bound for the device to type `utf8Bytes` of text; a lost connection fails sooner. */
+export function estimateTypeTextMs(utf8Bytes: number, delayMs = 20): number {
+  return utf8Bytes * (Math.max(0, delayMs) * 4 + 20) + 10_000;
+}
+
+/** Convert a `getKeyboardLedState` result (bitmask, or boolean fields in snake_case or camelCase). */
+export function normalizeLedState(value: unknown): KeyboardLedState {
+  let raw: number | undefined;
+  if (typeof value === "number") {
+    raw = value;
+  } else if (typeof value === "object" && value !== null) {
+    const obj = value as Record<string, unknown>;
+    const fields: Array<[number, unknown]> = [
+      [0x01, obj.numLock ?? obj.num_lock],
+      [0x02, obj.capsLock ?? obj.caps_lock],
+      [0x04, obj.scrollLock ?? obj.scroll_lock],
+      [0x08, obj.compose],
+      [0x10, obj.kana],
+      [0x40, obj.shift],
+    ];
+    if (fields.some(([, v]) => typeof v === "boolean")) {
+      raw = fields.reduce((acc, [bit, v]) => (v === true ? acc | bit : acc), 0);
+    } else if (typeof obj.raw === "number") {
+      raw = obj.raw;
+    }
+  }
+  const state =
+    raw === undefined || !Number.isInteger(raw)
+      ? null
+      : decodeKeyboardLedState(Buffer.from([HIDRPC_KEYBOARD_LED_STATE, raw & 0xff]));
+  if (!state) throw new Error(`Unexpected keyboard LED state: ${JSON.stringify(value)}`);
+  return state;
+}
+
+interface MacroWaiter {
+  run: number;
+  resolve: () => void;
+  reject: (err: Error) => void;
+}
+
+interface FrameWaiter {
+  resolve: (frame: Buffer) => void;
+  reject: (err: Error) => void;
+}
+
 interface PendingRpc {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
@@ -148,8 +206,11 @@ export class JetKvmSession {
   private pendingRpcs = new Map<number, PendingRpc>();
   private hidHandshakeWaiter: (() => void) | null = null;
   private hidHandshakeDone = false;
-  private macroDoneWaiter: (() => void) | null = null;
-  private frameWaiters = new Set<(frame: Buffer) => void>();
+  private macroDoneWaiter: MacroWaiter | null = null;
+  private macroRunCounter = 0;
+  private ledState: KeyboardLedState | null = null;
+  private ledListeners = new Set<(state: KeyboardLedState) => void>();
+  private frameWaiters = new Set<FrameWaiter>();
   private videoListeners = new Set<(au: H264AccessUnit) => void>();
   private disconnectListeners = new Set<(reason: string) => void>();
   private disconnectNotified = false;
@@ -168,6 +229,7 @@ export class JetKvmSession {
   private closed = false;
   private verbose = false;
   private baseUrl: string;
+  private authCookie?: string;
 
   private constructor(baseUrl: string, verbose: boolean) {
     this.baseUrl = baseUrl;
@@ -180,11 +242,22 @@ export class JetKvmSession {
     }
   }
 
+  getBaseUrl(): string {
+    return this.baseUrl;
+  }
+
+  /** The `authToken=...` cookie from login; undefined on a device without a password. */
+  getAuthCookie(): string | undefined {
+    return this.authCookie;
+  }
+
   static async connect(opts: SessionOptions): Promise<JetKvmSession> {
     const baseUrl = normalizeBaseUrl(opts.baseUrl);
     const timeoutMs = opts.timeoutMs ?? 30_000;
     const deadline = Date.now() + timeoutMs;
-    const releaseLock = await acquireDeviceLock(baseUrl, timeoutMs, { persistent: Boolean(opts.persistent) });
+    const releaseLock = await acquireDeviceLock(opts.lockKey ?? baseUrl, timeoutMs, {
+      persistent: Boolean(opts.persistent),
+    });
 
     let lastErr: unknown;
     try {
@@ -227,7 +300,8 @@ export class JetKvmSession {
       Origin: this.baseUrl,
     };
     if (password) {
-      headers.Cookie = await loginLocal(this.baseUrl, password, remaining());
+      this.authCookie = await loginLocal(this.baseUrl, password, remaining());
+      headers.Cookie = this.authCookie;
     }
 
     const wsUrl = this.baseUrl.replace(/^http/i, "ws") + "/webrtc/signaling/client";
@@ -398,8 +472,8 @@ export class JetKvmSession {
               if (this.frameWaiters.size > 0) {
                 const waiters = [...this.frameWaiters];
                 this.frameWaiters.clear();
-                for (const cb of waiters) {
-                  cb(au.annexB);
+                for (const waiter of waiters) {
+                  waiter.resolve(au.annexB);
                 }
               }
             }
@@ -424,6 +498,8 @@ export class JetKvmSession {
 
     rpcDc.onmessage = (ev) => this.handleRpcMessage(ev.data);
     hidDc.onmessage = (ev) => this.handleHidMessage(ev.data);
+    rpcDc.onclose = () => this.notifyDisconnect("rpc data channel closed");
+    hidDc.onclose = () => this.notifyDisconnect("hidrpc data channel closed");
 
     const pendingLocalCandidates: Array<{ candidate: string; sdpMid: string; sdpMLineIndex: number }> = [];
     let offerSent = false;
@@ -537,11 +613,23 @@ export class JetKvmSession {
         cb();
       }
     } else if (type === HIDRPC_MACRO_STATE && buf.length >= 2) {
-      const running = buf[1];
-      if (running === 0 && this.macroDoneWaiter) {
-        const cb = this.macroDoneWaiter;
+      // Older firmware does not echo the run ID (it sends 0, or no third byte at all).
+      const state = decodeMacroState(buf) ?? { running: buf[1] !== 0, run: 0 };
+      const waiter = this.macroDoneWaiter;
+      if (!state.running && waiter && (state.run === waiter.run || state.run === 0)) {
         this.macroDoneWaiter = null;
-        cb();
+        waiter.resolve();
+      }
+    } else if (type === HIDRPC_KEYBOARD_LED_STATE) {
+      const state = decodeKeyboardLedState(buf);
+      if (!state) return;
+      this.ledState = state;
+      for (const listener of this.ledListeners) {
+        try {
+          listener(state);
+        } catch {
+          // Isolate listener errors from the HID channel.
+        }
       }
     }
   }
@@ -602,34 +690,116 @@ export class JetKvmSession {
     });
   }
 
-  async sendMacro(steps: MacroStep[], isPaste: boolean, timeoutMs = 30_000): Promise<void> {
+  private sendHid(payload: Buffer): void {
     if (!this.hidDc || this.hidDc.readyState !== "open") {
       throw new Error("hidrpc channel is not open");
+    }
+    this.hidDc.send(payload);
+  }
+
+  /** Macro run IDs cycle through 1..255; 0 is what older firmware reports. */
+  private nextRunId(): number {
+    this.macroRunCounter = (this.macroRunCounter % 255) + 1;
+    return this.macroRunCounter;
+  }
+
+  /** Send every payload of one run, then wait until the device reports that run as stopped. */
+  private async sendRun(run: number, payloads: Buffer[], timeoutMs: number, label: string): Promise<void> {
+    // The device replaces a running macro with a new one, so overlapping runs would lose input.
+    if (this.macroDoneWaiter) throw new Error("another keyboard macro is still running");
+    let waiter!: MacroWaiter;
+    const done = new Promise<void>((resolve, reject) => {
+      waiter = { run, resolve, reject };
+    });
+    this.macroDoneWaiter = waiter;
+    try {
+      for (const payload of payloads) this.sendHid(payload);
+      await this.withTimeout(done, timeoutMs, label);
+    } finally {
+      if (this.macroDoneWaiter === waiter) this.macroDoneWaiter = null;
+    }
+  }
+
+  /** A numeric `isPasteOrRun` is the run ID of the first chunk; a boolean picks the next free ID. */
+  async sendMacro(steps: MacroStep[], isPasteOrRun: boolean | number = true, timeoutMs = 30_000): Promise<void> {
+    if (typeof isPasteOrRun === "number") {
+      if (!Number.isInteger(isPasteOrRun) || isPasteOrRun < 1 || isPasteOrRun > 255) {
+        throw new RangeError(`Invalid macro run ID ${isPasteOrRun} (use 1..255)`);
+      }
+      this.macroRunCounter = isPasteOrRun - 1;
     }
     for (let i = 0; i < steps.length; i += MAX_MACRO_STEPS) {
       const chunk = steps.slice(i, i + MAX_MACRO_STEPS);
       const chunkDurationMs = chunk.reduce((acc, s) => acc + s.delayMs, 0);
       const waitMs = Math.max(timeoutMs, chunkDurationMs + 5000);
-      const done = new Promise<void>((resolve) => {
-        this.macroDoneWaiter = resolve;
-      });
-      this.hidDc.send(encodeMacroReport(chunk, isPaste));
-      await this.withTimeout(done, waitMs, "waiting for keyboard macro completion");
+      const run = this.nextRunId();
+      await this.sendRun(run, [encodeMacroReport(chunk, run)], waitMs, "waiting for keyboard macro completion");
+    }
+  }
+
+  /** Type text with the device's own keyboard layout. `timeoutMs` is a minimum per run. */
+  async sendTypeText(
+    text: string,
+    opts: { paste?: boolean; delayMs?: number; timeoutMs?: number } = {},
+  ): Promise<void> {
+    const paste = opts.paste ?? true;
+    const runs = encodeTypeTextMessages(text, {
+      paste,
+      delayMs: opts.delayMs,
+      run: this.nextRunId(),
+      maxRunBytes: paste ? undefined : UNPASTED_RUN_BYTES,
+    });
+    for (const { run, payloads } of runs) {
+      this.macroRunCounter = run;
+      const bytes = payloads.reduce((acc, p) => acc + p.length, 0);
+      const waitMs = Math.max(opts.timeoutMs ?? 30_000, estimateTypeTextMs(bytes, opts.delayMs));
+      await this.sendRun(run, payloads, waitMs, "waiting for typed text completion");
+    }
+  }
+
+  /** Stop the running macro or typed text. Its pending send rejects at once. */
+  cancelMacro(): void {
+    try {
+      this.sendHid(encodeCancelMacroReport());
+    } finally {
+      this.macroDoneWaiter?.reject(new Error("keyboard macro was cancelled"));
+      this.macroDoneWaiter = null;
     }
   }
 
   sendPointer(xAbs: number, yAbs: number, buttons: number): void {
-    if (!this.hidDc || this.hidDc.readyState !== "open") {
-      throw new Error("hidrpc channel is not open");
-    }
-    this.hidDc.send(encodePointerReport(xAbs, yAbs, buttons));
+    this.sendHid(encodePointerReport(xAbs, yAbs, buttons));
+  }
+
+  sendRelativeMouse(dx: number, dy: number, buttons = 0): void {
+    this.sendHid(encodeRelativeMouseReport(dx, dy, buttons));
+  }
+
+  sendWheelHid(deltaY: number, deltaX = 0): void {
+    this.sendHid(encodeWheelReport(deltaY, deltaX));
   }
 
   sendKeyboardReport(modifier: number, keys: number[]): void {
-    if (!this.hidDc || this.hidDc.readyState !== "open") {
-      throw new Error("hidrpc channel is not open");
-    }
-    this.hidDc.send(encodeKeyboardReport(modifier, keys));
+    this.sendHid(encodeKeyboardReport(modifier, keys));
+  }
+
+  /** The last LED state the device pushed. */
+  getCachedLedState(): KeyboardLedState | null {
+    return this.ledState;
+  }
+
+  async getLedState(timeoutMs = 5_000): Promise<KeyboardLedState> {
+    if (this.ledState) return this.ledState;
+    const state = normalizeLedState(await this.rpc("getKeyboardLedState", undefined, timeoutMs));
+    // Not cached: only pushed states are known to stay current.
+    return this.ledState ?? state;
+  }
+
+  onLedState(listener: (state: KeyboardLedState) => void): () => void {
+    this.ledListeners.add(listener);
+    return () => {
+      this.ledListeners.delete(listener);
+    };
   }
 
   onVideoFrame(listener: (au: H264AccessUnit) => void): () => void {
@@ -661,9 +831,23 @@ export class JetKvmSession {
     void this.videoTransceiver.receiver.sendRtcpPLI(ssrc).catch(() => {});
   }
 
+  /** Fail everything that waits for the device, which can no longer answer. */
+  private rejectPending(err: Error): void {
+    for (const p of this.pendingRpcs.values()) {
+      clearTimeout(p.timer);
+      p.reject(err);
+    }
+    this.pendingRpcs.clear();
+    this.macroDoneWaiter?.reject(err);
+    this.macroDoneWaiter = null;
+    for (const waiter of this.frameWaiters) waiter.reject(err);
+    this.frameWaiters.clear();
+  }
+
   private notifyDisconnect(reason: string): void {
     if (this.closed || this.disconnectNotified) return;
     this.disconnectNotified = true;
+    this.rejectPending(new Error(`session disconnected: ${reason}`));
     for (const listener of this.disconnectListeners) {
       try {
         listener(reason);
@@ -681,10 +865,14 @@ export class JetKvmSession {
       return this.latestFrame;
     }
 
-    let waiterRef: ((frame: Buffer) => void) | null = null;
-    const framePromise = new Promise<Buffer>((resolve) => {
-      waiterRef = resolve;
-      this.frameWaiters.add(resolve);
+    if (this.closed || this.disconnectNotified) {
+      throw new Error("session is disconnected");
+    }
+
+    let waiter!: FrameWaiter;
+    const framePromise = new Promise<Buffer>((resolve, reject) => {
+      waiter = { resolve, reject };
+      this.frameWaiters.add(waiter);
     });
 
     this.requestKeyframe();
@@ -693,10 +881,20 @@ export class JetKvmSession {
       return await this.withTimeout(framePromise, timeoutMs, "waiting for H.264 keyframe (check HDMI signal)");
     } finally {
       clearInterval(pliTimer);
-      if (waiterRef) {
-        this.frameWaiters.delete(waiterRef);
-      }
+      this.frameWaiters.delete(waiter);
     }
+  }
+
+  /** Capture the screen as 8-bit luma at its display size. */
+  async captureLuma(
+    timeoutMs = 12_000,
+    fresh = false,
+  ): Promise<{ width: number; height: number; luma: Uint8Array }> {
+    const vs = await this.rpc<VideoState>("getVideoState", undefined, Math.min(timeoutMs, 5000));
+    if (!vs?.ready) {
+      throw new Error(`No HDMI signal detected (video state: ${JSON.stringify(vs)})`);
+    }
+    return decodeAnnexBToLuma(await this.captureKeyframe(timeoutMs, fresh), vs.width, vs.height);
   }
 
   private withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
@@ -723,15 +921,10 @@ export class JetKvmSession {
       clearInterval(this.keepaliveTimer);
       this.keepaliveTimer = null;
     }
-    this.frameWaiters.clear();
     this.videoListeners.clear();
     this.disconnectListeners.clear();
-
-    for (const [, p] of this.pendingRpcs) {
-      clearTimeout(p.timer);
-      p.reject(new Error("session closed"));
-    }
-    this.pendingRpcs.clear();
+    this.ledListeners.clear();
+    this.rejectPending(new Error("session closed"));
 
     try {
       this.rpcDc?.close();

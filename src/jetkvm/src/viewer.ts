@@ -148,6 +148,22 @@ export function renderViewerHtml(opts: ViewerTemplateOptions): string {
     transition: opacity 0.15s ease;
   }
   #overlay.hidden { opacity: 0; }
+  #toast {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: 80%;
+    padding: 8px 14px;
+    border-radius: 6px;
+    background: #7f1d1d;
+    border: 1px solid var(--red);
+    color: #fff;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+    pointer-events: none;
+    z-index: 1;
+  }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -160,11 +176,13 @@ export function renderViewerHtml(opts: ViewerTemplateOptions): string {
     <span class="pill" id="fpsPill">0 fps</span>
     <span class="pill" id="viewersPill">1 viewer</span>
     <span class="pill hidden" id="agentPill">Agent idle</span>
+    <span class="pill human hidden" id="capsPill" title="Caps Lock is on">CAPS</span>
   </div>
   <div class="group">
     <span class="pill" id="modePill">View Only</span>
     <button id="toggleControlBtn" class="primary">Take Control</button>
     <button id="pasteBtn" class="hidden" title="Type clipboard or text via HID macro">Paste</button>
+    <button id="cancelBtn" title="Stop the keyboard macro or text being typed">Cancel</button>
     <button id="pliBtn" title="Request fresh keyframe">Refresh</button>
     <button id="fsBtn" title="Toggle fullscreen">Fullscreen</button>
     <button id="cadBtn" class="warn hidden" title="Send Ctrl+Alt+Delete (prompts for confirmation)">Ctrl+Alt+Del</button>
@@ -173,6 +191,7 @@ export function renderViewerHtml(opts: ViewerTemplateOptions): string {
 <main id="stage">
   <canvas id="screen" tabindex="0" width="1280" height="720"></canvas>
   <div id="overlay">Connecting to JetKVM stream...</div>
+  <div id="toast" class="hidden" role="alert"></div>
 </main>
 <script>
 (() => {
@@ -189,6 +208,9 @@ export function renderViewerHtml(opts: ViewerTemplateOptions): string {
   const toggleControlBtn = document.getElementById("toggleControlBtn");
   const pasteBtn = document.getElementById("pasteBtn");
   const cadBtn = document.getElementById("cadBtn");
+  const cancelBtn = document.getElementById("cancelBtn");
+  const capsPill = document.getElementById("capsPill");
+  const toast = document.getElementById("toast");
   const pliBtn = document.getElementById("pliBtn");
   const fsBtn = document.getElementById("fsBtn");
   const stage = document.getElementById("stage");
@@ -246,6 +268,14 @@ export function renderViewerHtml(opts: ViewerTemplateOptions): string {
       overlay.textContent = text;
       overlay.classList.remove("hidden");
     }
+  }
+
+  let toastTimer = null;
+  function showError(message) {
+    toast.textContent = message;
+    toast.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.add("hidden"), 6000);
   }
 
   function updateControlUi() {
@@ -491,6 +521,10 @@ export function renderViewerHtml(opts: ViewerTemplateOptions): string {
           void configureDecoder(msg);
         } else if (msg.type === "status") {
           handleStatus(msg);
+        } else if (msg.type === "error") {
+          showError(msg.message || "Command failed");
+        } else if (msg.type === "led") {
+          capsPill.classList.toggle("hidden", !msg.capsLock);
         }
       } else if (ev.data instanceof ArrayBuffer) {
         handleVideoFrame(ev.data);
@@ -508,6 +542,9 @@ export function renderViewerHtml(opts: ViewerTemplateOptions): string {
   toggleControlBtn.addEventListener("click", () => {
     const next = controlMode === "user" ? "agent" : "user";
     wsSend({ type: "setControlMode", mode: next });
+  });
+  cancelBtn.addEventListener("click", () => {
+    wsSend({ type: "cancelMacro" });
   });
   pliBtn.addEventListener("click", () => {
     recoverDecoder(true);

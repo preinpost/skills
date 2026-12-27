@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -11,6 +12,7 @@ import {
   MOD_LSHIFT,
   MOD_RALT,
   MOD_RCTRL,
+  KeyboardLedState,
   MacroStep,
   buildDynamicKeymapFromLayoutData,
   combosToMacroSteps,
@@ -33,11 +35,12 @@ import { acquireDeviceLock, hostHash, normalizeLockKey } from "../src/lock.js";
 import {
   JetKvmProxyServer,
   ProxyClient,
+  ProxyServerOptions,
   ProxyUpstreamSession,
   discoverRunningProxy,
   proxyRegistryPath,
 } from "../src/proxy.js";
-import { loginLocal } from "../src/session.js";
+import { JetKvmSession, loginLocal, normalizeLedState } from "../src/session.js";
 import {
   H264AccessUnit,
   H264Depacketizer,
@@ -53,6 +56,7 @@ import {
   resolveCropRect,
   thumbDiffFraction,
 } from "../src/video.js";
+import { renderViewerHtml } from "../src/viewer.js";
 import WebSocket from "ws";
 
 /** Encode a gray image as one baseline H.264 IDR frame of raw (I_PCM) macroblocks. Dimensions are multiples of 16. */
@@ -595,13 +599,38 @@ describe("Multiplexing proxy server & fan-out", () => {
     const keyboardReports: Array<{ modifier: number; keys: number[] }> = [];
     const pointerReports: Array<{ xAbs: number; yAbs: number; buttons: number }> = [];
     const macros: Array<{ steps: MacroStep[]; isPaste: boolean }> = [];
+    const rpcCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const typed: Array<{ text: string; opts?: { paste?: boolean; delayMs?: number; timeoutMs?: number } }> = [];
+    const relMoves: Array<[number, number, number]> = [];
+    const wheels: Array<[number, number]> = [];
+    const ledListeners = new Set<(state: KeyboardLedState) => void>();
+    const led: KeyboardLedState = {
+      raw: 2,
+      numLock: false,
+      capsLock: true,
+      scrollLock: false,
+      compose: false,
+      kana: false,
+      shift: false,
+    };
     let pliCount = 0;
     let connected = true;
+    const state = {
+      cancelCount: 0,
+      closeCount: 0,
+      frame: Buffer.alloc(0) as Buffer,
+      video: { ready: true, width: 1920, height: 1080, fps: 30 },
+      /** When set, sendMacro stays pending until releaseMacro or cancelMacro is called. */
+      holdMacros: false,
+    };
+    let rejectHeld: ((err: Error) => void) | null = null;
+    let resolveHeld: (() => void) | null = null;
 
     const session: ProxyUpstreamSession = {
-      async rpc<T = unknown>(method: string): Promise<T> {
+      async rpc<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
+        rpcCalls.push({ method, params });
         if (method === "getVideoState") {
-          return { ready: true, width: 1920, height: 1080, fps: 30 } as T;
+          return state.video as T;
         }
         if (method === "getKeyboardLayout") {
           return "en-US" as T;
@@ -610,6 +639,32 @@ describe("Multiplexing proxy server & fan-out", () => {
       },
       async sendMacro(steps, isPaste) {
         macros.push({ steps, isPaste });
+        if (state.holdMacros) {
+          await new Promise<void>((resolve, reject) => {
+            resolveHeld = resolve;
+            rejectHeld = reject;
+          });
+        }
+      },
+      async sendTypeText(text, opts) {
+        typed.push({ text, opts });
+      },
+      cancelMacro() {
+        state.cancelCount++;
+        rejectHeld?.(new Error("keyboard macro was cancelled"));
+      },
+      sendRelativeMouse(dx, dy, buttons = 0) {
+        relMoves.push([dx, dy, buttons]);
+      },
+      sendWheelHid(deltaY, deltaX = 0) {
+        wheels.push([deltaY, deltaX]);
+      },
+      async getLedState() {
+        return led;
+      },
+      onLedState(listener) {
+        ledListeners.add(listener);
+        return () => ledListeners.delete(listener);
       },
       sendPointer(xAbs, yAbs, buttons) {
         pointerReports.push({ xAbs, yAbs, buttons });
@@ -618,7 +673,7 @@ describe("Multiplexing proxy server & fan-out", () => {
         keyboardReports.push({ modifier, keys });
       },
       async captureKeyframe() {
-        return Buffer.alloc(0);
+        return state.frame;
       },
       requestKeyframe() {
         pliCount++;
@@ -636,15 +691,113 @@ describe("Multiplexing proxy server & fan-out", () => {
       },
       async close() {
         connected = false;
+        state.closeCount++;
       },
     };
 
     const emitVideo = (au: H264AccessUnit) => {
       for (const l of videoListeners) l(au);
     };
+    const emitLed = (next: KeyboardLedState) => {
+      for (const l of ledListeners) l(next);
+    };
+    const triggerDisconnect = (reason = "test disconnect") => {
+      connected = false;
+      for (const l of [...disconnectListeners]) l(reason);
+    };
 
-    return { session, emitVideo, keyboardReports, pointerReports, macros, getPliCount: () => pliCount };
+    return {
+      session,
+      state,
+      led,
+      emitVideo,
+      emitLed,
+      triggerDisconnect,
+      releaseMacro: () => resolveHeld?.(),
+      keyboardReports,
+      pointerReports,
+      macros,
+      rpcCalls,
+      typed,
+      relMoves,
+      wheels,
+      getPliCount: () => pliCount,
+    };
   }
+
+  type Mock = ReturnType<typeof createMockSession>;
+  let hostCounter = 0;
+  const uniqueHost = () => `http://mock-jetkvm-${process.pid}-${Date.now()}-${++hostCounter}.local`;
+
+  /** Run `fn` against a started proxy with a mock upstream. */
+  async function withProxy(
+    fn: (ctx: {
+      mock: Mock;
+      server: JetKvmProxyServer;
+      client: ProxyClient;
+      port: number;
+      request: (method: string, route: string, body?: unknown) => Promise<Response>;
+      viewer: () => Promise<{ send: (msg: unknown) => void; next: (type: string) => Promise<Record<string, unknown>> }>;
+    }) => Promise<void>,
+    opts: Partial<ProxyServerOptions> = {},
+  ): Promise<void> {
+    const mock = createMockSession();
+    const server = new JetKvmProxyServer({
+      baseUrl: uniqueHost(),
+      idleTimeoutMs: 0,
+      writeRegistry: false,
+      sessionFactory: async () => mock.session,
+      ...opts,
+    });
+    const entry = await server.start();
+    const sockets: WebSocket[] = [];
+    try {
+      await fn({
+        mock,
+        server,
+        client: new ProxyClient(entry),
+        port: entry.port,
+        request: (method, route, body) =>
+          fetch(`http://127.0.0.1:${entry.port}${route}`, {
+            method,
+            headers: { Authorization: `Bearer ${entry.token}` },
+            body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+          }),
+        viewer: async () => {
+          const ws = new WebSocket(`ws://127.0.0.1:${entry.port}/ws?token=${entry.token}`);
+          sockets.push(ws);
+          const msgs: Array<Record<string, unknown>> = [];
+          ws.on("message", (data, isBinary) => {
+            if (!isBinary) msgs.push(JSON.parse(data.toString("utf8")) as Record<string, unknown>);
+          });
+          await new Promise<void>((resolve, reject) => {
+            ws.once("open", resolve);
+            ws.once("error", reject);
+          });
+          return {
+            send: (msg) => ws.send(JSON.stringify(msg)),
+            next: async (type) => {
+              await until(() => msgs.some((m) => m.type === type), `viewer message "${type}"`);
+              return msgs.splice(msgs.findIndex((m) => m.type === type), 1)[0];
+            },
+          };
+        },
+      });
+    } finally {
+      for (const ws of sockets) ws.close();
+      await server.stop();
+    }
+  }
+
+  async function until(cond: () => boolean, label: string, timeoutMs = 5000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (!cond()) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  }
+
+  const key = (code: number): MacroStep[] => [{ modifier: 0, keys: [code], delayMs: 1 }];
 
   it("multiplexes H.264 video to multiple viewers and arbitrates agent vs human control", async () => {
     const mock = createMockSession();
@@ -760,6 +913,515 @@ describe("Multiplexing proxy server & fan-out", () => {
       assert.equal(fs.existsSync(proxyRegistryPath(fakeHost)), false);
     } finally {
       await server.stop();
+    }
+  });
+
+  it("answers 400 to invalid request targets and keeps running", async () => {
+    await withProxy(async ({ port, client }) => {
+      const raw = (lines: string[]) =>
+        new Promise<string>((resolve, reject) => {
+          const sock = net.connect(port, "127.0.0.1", () => sock.write(lines.join("\r\n") + "\r\n\r\n"));
+          let data = "";
+          sock.on("data", (d) => (data += d.toString("latin1")));
+          sock.on("close", () => resolve(data));
+          sock.on("error", reject);
+        });
+      assert.match(await raw(["GET // HTTP/1.1", "Host: x", "Connection: close"]), /^HTTP\/1\.1 400 /);
+      const upgrade = ["Host: x", "Connection: Upgrade", "Upgrade: websocket"];
+      assert.match(await raw(["GET // HTTP/1.1", ...upgrade]), /^HTTP\/1\.1 400 /);
+      assert.match(await raw(["GET /ws HTTP/1.1", ...upgrade]), /^HTTP\/1\.1 401 /);
+      assert.equal((await client.health()).ok, true);
+    });
+  });
+
+  it("splits huge macros, keeps normal ones whole, and answers 413 to oversized bodies", async () => {
+    await withProxy(async ({ mock, client, request }) => {
+      const steps = textToMacroSteps("abcde".repeat(3000), "en-US", 1);
+      assert.equal(steps.length, 30_000);
+      assert.ok(JSON.stringify({ steps }).length > 1024 * 1024);
+      await client.sendMacro(steps, true);
+      assert.ok(mock.macros.every((m) => m.steps.length <= 128 && m.isPaste));
+      assert.deepEqual(mock.macros.flatMap((m) => m.steps), steps);
+
+      mock.macros.length = 0;
+      await client.sendMacro(steps.slice(0, 1000), true);
+      assert.equal(mock.macros.length, 1);
+
+      for (const size of [1.1, 8]) {
+        const res = await request("POST", "/api/macro", "x".repeat(size * 1024 * 1024));
+        assert.equal(res.status, 413);
+        assert.match(((await res.json()) as { error: string }).error, /Payload Too Large/);
+      }
+      assert.equal((await request("POST", "/api/macro", "{")).status, 400);
+      assert.equal((await client.health()).ok, true);
+    });
+  });
+
+  it("cancels macros on human takeover and only allows read-only RPCs meanwhile", async () => {
+    await withProxy(async ({ mock, client, request, viewer }) => {
+      mock.state.holdMacros = true;
+      const running = assert.rejects(client.sendMacro(key(4), true), /cancelled/);
+      await until(() => mock.macros.length === 1, "macro start");
+      await client.setControlMode("user");
+      await running;
+      assert.equal(mock.state.cancelCount, 1);
+
+      for (const method of ["setEDID", "mountWithHTTP", "wheelReport", "getaway"]) {
+        assert.equal((await request("POST", "/api/rpc", { method })).status, 409, method);
+        assert.ok(!mock.rpcCalls.some((c) => c.method === method));
+      }
+      for (const method of ["getVideoState", "listStorageFiles", "checkMountUrl"]) {
+        assert.equal((await request("POST", "/api/rpc", { method })).status, 200, method);
+      }
+      for (const [route, body] of [
+        ["/api/type-text", { text: "a" }],
+        ["/api/pointer", { actions: [{ xAbs: 1, yAbs: 1, buttons: 0 }] }],
+        ["/api/rel-mouse", { actions: [{ dx: 1, dy: 1 }] }],
+        ["/api/wheel", { deltaY: 1 }],
+      ] as const) {
+        assert.equal((await request("POST", route, body)).status, 409, route);
+      }
+      assert.deepEqual([mock.typed, mock.pointerReports, mock.relMoves, mock.wheels], [[], [], [], []]);
+
+      await client.setControlMode("agent");
+      const v = await viewer();
+      v.send({ type: "setControlMode", mode: "user" });
+      await until(() => mock.state.cancelCount === 2, "cancel on WebSocket takeover");
+    });
+  });
+
+  it("rejects agent input that was queued when a human took control", async () => {
+    await withProxy(async ({ mock, client }) => {
+      mock.state.holdMacros = true;
+      const cancelled = assert.rejects(client.sendMacro(key(4), true), /cancelled/);
+      await until(() => mock.macros.length === 1, "first macro");
+      const queued = assert.rejects(client.sendMacro(key(5), true), /Human currently has control/);
+      await new Promise((r) => setTimeout(r, 50));
+      await client.setControlMode("user");
+      await Promise.all([cancelled, queued]);
+      assert.equal(mock.macros.length, 1);
+    });
+  });
+
+  it("drops queued input on cancel or client disconnect, and the rest of a split macro", async () => {
+    await withProxy(async ({ mock, client, port, request }) => {
+      mock.state.holdMacros = true;
+      const first = assert.rejects(client.sendMacro(key(4), true), /cancelled/);
+      await until(() => mock.macros.length === 1, "first macro");
+      const queued = assert.rejects(client.sendMacro(key(5), true), /Input was cancelled/);
+      await new Promise((r) => setTimeout(r, 50));
+      await client.cancelMacro();
+      await Promise.all([first, queued]);
+      assert.equal(mock.macros.length, 1);
+
+      // A request that continues input from before the cancel is refused.
+      assert.equal((await request("POST", "/api/macro", { steps: key(6), epoch: 0 })).status, 409);
+      assert.equal(mock.macros.length, 1);
+
+      const second = client.sendMacro(key(7), true);
+      await until(() => mock.macros.length === 2, "second macro");
+      const abort = new AbortController();
+      const token = (client as unknown as { token: string }).token;
+      const gone = fetch(`http://127.0.0.1:${port}/api/macro`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ steps: key(8) }),
+        signal: abort.signal,
+      });
+      await new Promise((r) => setTimeout(r, 50));
+      abort.abort();
+      await assert.rejects(gone);
+      await new Promise((r) => setTimeout(r, 50));
+      mock.releaseMacro();
+      await second;
+      mock.state.holdMacros = false;
+      await client.sendMacro(key(9), true);
+      assert.deepEqual(mock.macros.map((m) => m.steps[0].keys[0]), [4, 7, 9]);
+    });
+  });
+
+  it("reports viewer command errors and runs viewer combos under the command lock", async () => {
+    await withProxy(async ({ mock, client, viewer }) => {
+      const v = await viewer();
+      v.send({ type: "setControlMode", mode: "user" });
+      v.send({ type: "paste", text: "한글" });
+      assert.match(String((await v.next("error")).message), /not supported in keyboard layout/);
+      assert.equal(mock.macros.length, 0);
+
+      mock.state.holdMacros = true;
+      v.send({ type: "paste", text: "a" });
+      await until(() => mock.macros.length === 1, "paste start");
+      assert.equal((await client.health()).agentActivity, "viewer:paste");
+      v.send({ type: "combo", combos: ["ctrl+c"] });
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(mock.macros.length, 1, "combo must wait for the paste");
+      mock.releaseMacro();
+      await until(() => mock.macros.length === 2, "combo start");
+      assert.equal(mock.macros[1].steps[0].modifier, MOD_LCTRL);
+
+      const before = mock.state.cancelCount;
+      v.send({ type: "cancelMacro" });
+      assert.match(String((await v.next("error")).message), /cancelled/);
+      assert.equal(mock.state.cancelCount, before + 1);
+    });
+  });
+
+  it("waits for a region to change and settle without blocking other commands", async () => {
+    await withProxy(async ({ mock, client, request }) => {
+      const screen = (left: number, right: number) =>
+        encodePcmKeyframe(320, 192, (x) => (x < 160 ? left : right));
+      mock.state.video = { ready: true, width: 320, height: 180, fps: 30 };
+      mock.state.frame = screen(40, 40);
+      let done = false;
+      const waiting = client
+        .wait({ waitMs: 10_000, intervalMs: 20, threshold: 0.02, area: "left", settleMs: 300 })
+        .finally(() => (done = true));
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal((await client.health()).agentActivity, "wait");
+
+      const t0 = Date.now();
+      await client.cancelMacro();
+      await client.sendMacro(key(4), true);
+      assert.ok(Date.now() - t0 < 1000);
+      assert.equal(done, false);
+
+      mock.state.frame = screen(40, 200); // outside the region
+      await new Promise((r) => setTimeout(r, 450));
+      assert.equal(done, false);
+
+      mock.state.frame = screen(120, 200);
+      await new Promise((r) => setTimeout(r, 150));
+      mock.state.frame = screen(200, 200);
+      const lastChange = Date.now();
+      const result = await waiting;
+      assert.ok(Date.now() - lastChange >= 300, "must stay still for settleMs after the last change");
+      assert.deepEqual([result.width, result.height, result.diff], [320, 180, "1.0000"]);
+      assert.equal(decodePng(result.png).pixels[0] > 200, true);
+
+      const opts = { waitMs: 100, intervalMs: 20, threshold: 0.02 };
+      await assert.rejects(client.wait(opts), /did not change/);
+      assert.equal((await request("POST", "/api/wait", { ...opts, area: "nowhere" })).status, 400);
+
+      // Without settleMs the first change is enough.
+      const immediate = client.wait({ ...opts, waitMs: 5000 });
+      await new Promise((r) => setTimeout(r, 60));
+      mock.state.frame = screen(40, 40);
+      assert.equal((await immediate).diff, "1.0000");
+    });
+  });
+
+  it("records upstream video to a file", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "jetkvm-proxy-rec-"));
+    try {
+      await withProxy(async ({ mock, client, port }) => {
+        const outPath = path.join(tmpDir, "out.h264");
+        const annexB = encodePcmKeyframe(32, 16, () => 90);
+        const [, sps, pps, idr] = annexB.toString("latin1").split("\0\0\0\x01").map((n) => Buffer.from(n, "latin1"));
+        const unit: H264AccessUnit = { sps, pps, nals: [idr], isKeyframe: true, annexB };
+
+        assert.equal((await client.health()).recording, false);
+        const pli = mock.getPliCount();
+        await client.startRecording(outPath);
+        assert.equal(mock.getPliCount(), pli + 1);
+        assert.equal((await client.health()).recording, true);
+        await assert.rejects(client.startRecording(outPath), /already in progress/);
+        mock.emitVideo(unit);
+        mock.emitVideo(unit);
+        const stats = await client.stopRecording();
+        assert.equal(stats.outPath, outPath);
+        assert.equal(stats.frameCount, 2);
+        assert.equal(stats.bytesWritten, annexB.length * 2);
+        assert.deepEqual(fs.readFileSync(outPath), Buffer.concat([annexB, annexB]));
+        assert.equal((await client.health()).recording, false);
+        await assert.rejects(client.stopRecording(), /No recording is in progress/);
+
+        const token = (client as unknown as { token: string }).token;
+        const crossOrigin = await fetch(`http://127.0.0.1:${port}/api/record/start`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, Origin: "http://evil.example" },
+          body: JSON.stringify({ outPath }),
+        });
+        assert.equal(crossOrigin.status, 403);
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("closes a session that finishes connecting after stop()", async () => {
+    const first = createMockSession();
+    const late = createMockSession();
+    let connects = 0;
+    let finishConnect!: () => void;
+    const gate = new Promise<void>((r) => (finishConnect = r));
+    const server = new JetKvmProxyServer({
+      baseUrl: uniqueHost(),
+      idleTimeoutMs: 0,
+      writeRegistry: false,
+      sessionFactory: async () => {
+        if (++connects === 1) return first.session;
+        await gate;
+        return late.session;
+      },
+    });
+    await server.start();
+    first.triggerDisconnect();
+    await until(() => connects === 2, "reconnect");
+    await server.stop();
+    assert.equal(late.state.closeCount, 0);
+    finishConnect();
+    await until(() => late.state.closeCount === 1, "late session close");
+    assert.equal(server.getHealth().connected, false);
+  });
+
+  it("retries the first connection, but not a rejected login", async () => {
+    const mock = createMockSession();
+    let connects = 0;
+    await withProxy(async ({ client }) => assert.equal((await client.health()).connected, true), {
+      sessionFactory: async () => {
+        if (++connects < 3) throw new Error("ECONNREFUSED 10.0.0.1:40123");
+        return mock.session;
+      },
+    });
+    assert.equal(connects, 3);
+
+    for (const [message, retries, expected] of [
+      ["login failed (401): Invalid password", 2, 1],
+      ["ECONNREFUSED", 0, 1],
+      ["ECONNREFUSED", 1, 2],
+    ] as const) {
+      connects = 0;
+      const server = new JetKvmProxyServer({
+        baseUrl: uniqueHost(),
+        writeRegistry: false,
+        initialConnectRetries: retries,
+        sessionFactory: async () => {
+          connects++;
+          throw new Error(message);
+        },
+      });
+      await assert.rejects(server.start(), (err: Error) => err.message === message);
+      assert.equal(connects, expected);
+    }
+  });
+
+  it("registers and discovers a proxy by device ID", async () => {
+    const file = (key: string) => path.join(os.tmpdir(), `jetkvm-proxy-${hostHash(key)}.json`);
+    assert.equal(proxyRegistryPath("device:MINI-01"), file("device:mini-01"));
+    assert.equal(proxyRegistryPath("kvm.local/"), file("http://kvm.local"));
+
+    const baseUrl = uniqueHost();
+    const deviceId = `Unit-${process.pid}-${Date.now()}`;
+    const lockKeys: Array<string | undefined> = [];
+    const mock = createMockSession();
+    await withProxy(
+      async ({ port }) => {
+        for (const [url, id] of [[uniqueHost(), deviceId.toLowerCase()], [baseUrl, deviceId], [baseUrl, undefined]] as const) {
+          const found = await discoverRunningProxy(url, id);
+          assert.equal(found?.entry.port, port);
+          assert.equal(found.entry.deviceId, deviceId);
+        }
+        assert.equal(await discoverRunningProxy(baseUrl, "another-device"), null);
+      },
+      {
+        baseUrl,
+        deviceId,
+        writeRegistry: true,
+        sessionFactory: async (opts) => {
+          lockKeys.push(opts.lockKey);
+          return mock.session;
+        },
+      },
+    );
+    assert.deepEqual(lockKeys, [`device:${deviceId}`]);
+    assert.equal(fs.existsSync(proxyRegistryPath(`device:${deviceId}`)), false);
+    assert.equal(fs.existsSync(proxyRegistryPath(baseUrl)), false);
+  });
+
+  it("round-trips typed text, relative mouse, wheel and LED state", async () => {
+    await withProxy(async ({ mock, client, viewer }) => {
+      await client.sendTypeText("안녕 hello", { paste: false, delayMs: 5 });
+      assert.equal(mock.typed[0].text, "안녕 hello");
+      assert.equal(mock.typed[0].opts?.paste, false);
+      assert.equal(mock.typed[0].opts?.delayMs, 5);
+
+      mock.typed.length = 0;
+      const long = "가나다\n".repeat(13_000); // 130 kB of UTF-8
+      await client.sendTypeText(long);
+      assert.equal(mock.typed.length, 3);
+      assert.ok(mock.typed.every((t) => Buffer.byteLength(t.text) <= 60 * 1024));
+      assert.equal(mock.typed.map((t) => t.text).join(""), long);
+
+      await client.sendRelativeMouseActions([{ dx: 5, dy: -3, buttons: 1, delayMs: 1 }, { dx: 0, dy: 0 }]);
+      assert.deepEqual(mock.relMoves, [[5, -3, 1], [0, 0, 0]]);
+
+      await client.sendWheel(-2, 3);
+      assert.deepEqual(mock.wheels, [[-2, 3]]);
+      delete mock.session.sendWheelHid;
+      await client.sendWheel(4);
+      assert.deepEqual(mock.rpcCalls.at(-1), { method: "wheelReport", params: { wheelY: 4, wheelX: 0 } });
+      await assert.rejects(client.sendWheel(0, 1), /horizontal/);
+
+      assert.deepEqual(await client.getLedState(), mock.led);
+      assert.equal((await client.health()).capsLock, true);
+      const v = await viewer();
+      assert.equal((await v.next("led")).capsLock, true);
+      mock.emitLed({ ...mock.led, raw: 0, capsLock: false });
+      assert.equal((await v.next("led")).capsLock, false);
+      assert.equal((await client.health()).capsLock, false);
+    });
+  });
+
+  it("releases a held button when mouse actions are cancelled midway", async () => {
+    await withProxy(async ({ mock, client }) => {
+      const drag = client.sendPointerActions([
+        { xAbs: 10, yAbs: 20, buttons: 1, delayMs: 200 },
+        { xAbs: 30, yAbs: 40, buttons: 1 },
+      ]);
+      const failed = assert.rejects(drag, /Input was cancelled/);
+      await until(() => mock.pointerReports.length === 1, "drag start");
+      await client.cancelMacro();
+      await failed;
+      assert.deepEqual(mock.pointerReports.at(-1), { xAbs: 10, yAbs: 20, buttons: 0 });
+      assert.equal(mock.pointerReports.length, 2);
+    });
+  });
+});
+
+describe("JetKvmSession HID protocol", () => {
+  interface Internals {
+    hidDc: unknown;
+    rpcDc: unknown;
+    handleHidMessage(data: Buffer): void;
+    handleRpcMessage(data: string): void;
+    notifyDisconnect(reason: string): void;
+  }
+
+  /** A session with fake data channels, as if already connected. */
+  function fakeSession() {
+    const Ctor = JetKvmSession as unknown as new (baseUrl: string, verbose: boolean) => JetKvmSession;
+    const session = new Ctor("http://kvm.test", false);
+    const internals = session as unknown as Internals;
+    const sent: Buffer[] = [];
+    const rpcs: Array<{ id: number; method: string }> = [];
+    internals.hidDc = { readyState: "open", send: (b: Buffer) => sent.push(b), close() {} };
+    internals.rpcDc = {
+      readyState: "open",
+      send: (t: string) => rpcs.push(JSON.parse(t) as { id: number; method: string }),
+      close() {},
+    };
+    const tick = () => new Promise((r) => setImmediate(r));
+    const receive = async (...bytes: number[]) => {
+      internals.handleHidMessage(Buffer.from(bytes));
+      await tick();
+    };
+    return { session, internals, sent, rpcs, tick, receive };
+  }
+
+  const steps = (n: number): MacroStep[] => Array.from({ length: n }, () => ({ modifier: 0, keys: [4], delayMs: 1 }));
+
+  it("sends each macro chunk with a new run ID after the previous run stopped", async () => {
+    const { session, sent, receive } = fakeSession();
+    const done = session.sendMacro(steps(300), true);
+    assert.deepEqual(sent.map((b) => b[1]), [1]);
+    await receive(0x34, 1, 1); // running
+    await receive(0x34, 0, 9); // another run stopped
+    assert.equal(sent.length, 1);
+    await receive(0x34, 0, 1);
+    assert.deepEqual(sent.map((b) => b[1]), [1, 2]);
+    await assert.rejects(session.sendMacro(steps(1)), /still running/);
+    await receive(0x34, 0, 0); // older firmware without run IDs
+    assert.deepEqual(sent.map((b) => b.readUInt32BE(2)), [128, 128, 44]);
+    await receive(0x34, 0, sent[2][1]);
+    await done;
+
+    const wrapping = session.sendMacro(steps(129), 255);
+    assert.equal(sent.at(-1)![1], 255);
+    await receive(0x34, 0, 255);
+    assert.equal(sent.at(-1)![1], 1);
+    await receive(0x34, 0, 1);
+    await wrapping;
+  });
+
+  it("sends typed text run by run", async () => {
+    const { session, sent, receive, tick } = fakeSession();
+    const text = "a".repeat(70 * 1024);
+    const done = session.sendTypeText(text, { delayMs: 1 });
+    assert.equal(sent.length, 5); // 60 KiB in 12 KiB chunks
+    await tick();
+    assert.equal(sent.length, 5);
+    await receive(0x34, 0, sent[0][2]);
+    assert.equal(sent.length, 6);
+    assert.notEqual(sent[5][2], sent[0][2]);
+    await receive(0x34, 0, sent[5][2]);
+    await done;
+    assert.equal(Buffer.concat(sent.map((b) => b.subarray(5))).toString(), text);
+
+    sent.length = 0;
+    const slow = session.sendTypeText("b".repeat(5000), { paste: false });
+    assert.equal(sent.length, 1);
+    await receive(0x34, 0, sent[0][2]);
+    assert.equal(sent.length, 2);
+    await receive(0x34, 0, sent[1][2]);
+    await slow;
+  });
+
+  it("rejects pending work at once on cancel, disconnect and close", async () => {
+    const a = fakeSession();
+    const cancelled = assert.rejects(a.session.sendMacro(steps(200)), /cancelled/);
+    a.session.cancelMacro();
+    await cancelled;
+    assert.deepEqual([...a.sent.at(-1)!], [0x08]);
+    assert.equal(a.sent.length, 2);
+
+    const lost = [
+      assert.rejects(a.session.sendMacro(steps(1)), /disconnected: peer failed/),
+      assert.rejects(a.session.rpc("getEDID"), /disconnected: peer failed/),
+    ];
+    a.internals.notifyDisconnect("peer failed");
+    await Promise.all(lost);
+
+    const b = fakeSession();
+    const closed = assert.rejects(b.session.sendTypeText("x"), /session closed/);
+    await b.session.close();
+    await closed;
+  });
+
+  it("encodes relative mouse and wheel, and tracks LED state", async () => {
+    const { session, internals, sent, rpcs, receive } = fakeSession();
+    session.sendRelativeMouse(1, -1, 2);
+    session.sendWheelHid(-1, 2);
+    assert.deepEqual(sent.map((b) => [...b]), [[6, 1, 255, 2], [4, 255, 2]]);
+
+    assert.equal(session.getCachedLedState(), null);
+    const queried = session.getLedState();
+    assert.equal(rpcs[0].method, "getKeyboardLedState");
+    internals.handleRpcMessage(JSON.stringify({ id: rpcs[0].id, result: { caps_lock: true, num_lock: false } }));
+    assert.equal((await queried).capsLock, true);
+
+    const seen: number[] = [];
+    const off = session.onLedState((s) => seen.push(s.raw));
+    await receive(0x32, 5);
+    off();
+    await receive(0x32, 2);
+    assert.deepEqual(seen, [5]);
+    assert.equal(session.getCachedLedState()?.capsLock, true);
+    assert.equal((await session.getLedState()).raw, 2);
+    assert.equal(rpcs.length, 1);
+
+    assert.equal(normalizeLedState(3).numLock, true);
+    assert.equal(normalizeLedState({ capsLock: true, scrollLock: true }).raw, 6);
+    assert.throws(() => normalizeLedState({}), /Unexpected keyboard LED state/);
+  });
+});
+
+describe("Viewer page", () => {
+  it("has valid script with error toast, CAPS badge and cancel button", () => {
+    const html = renderViewerHtml({ host: "http://kvm.test", token: "t", initialControlMode: "agent" });
+    const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? "";
+    assert.doesNotThrow(() => new Function(script));
+    for (const id of ["toast", "capsPill", "cancelBtn"]) {
+      assert.ok(html.includes(`id="${id}"`) && script.includes(`getElementById("${id}")`), id);
     }
   });
 });
