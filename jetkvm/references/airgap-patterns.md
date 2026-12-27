@@ -1,78 +1,308 @@
-# Air-Gapped & Physical Machine Recipes
+# Air-Gapped and Physical Machine Playbook
 
-Practical patterns for driving an air-gapped Linux server, GUI desktop, or BIOS/UEFI reliably via `node <skill-dir>/scripts/jetkvm.mjs`.
+Recipes for Linux, macOS and Windows targets. `jk` is the helper from [SKILL.md](../SKILL.md#setup-and-credentials); flags are in [cli-reference.md](cli-reference.md).
 
-## 1. Reliable Linux CLI Inspection (Avoid Scroll Overflow)
+1. [Shell inspection](#1-shell-inspection)
+2. [Send a file with HID (`push`)](#2-send-a-file-with-hid-push)
+3. [Korean and Unicode input](#3-korean-and-unicode-input)
+4. [Read text back exactly (`pull-text`)](#4-read-text-back-exactly-pull-text)
+5. [Receive files as 2D barcodes (`pull-optical`)](#5-receive-files-as-2d-barcodes-pull-optical)
+6. [Wait, record, BIOS and recovery](#6-wait-record-bios-and-recovery)
+7. [Opt-in: virtual media and Wake-on-LAN](#7-opt-in-virtual-media-and-wake-on-lan)
+8. [JetKVM Mini `0.5.25` / `0.5.26`](#8-jetkvm-mini-0525--0526)
+9. [Troubleshooting](#9-troubleshooting)
 
-Because the agent reads the screen visually at 1080p, keep every output bounded to ~30–35 lines and clearly delimited:
+What the target needs, all of it normally present:
 
-```bash
-CLI="node $SKILL_DIR/scripts/jetkvm.mjs"
+| | Linux | macOS | Windows |
+|---|---|---|---|
+| Shell to focus | sh, bash, zsh | Terminal (zsh) | **PowerShell**, not cmd |
+| `push` | `base64`, `gzip`, `sha256sum` | `base64`, `gzip`, `shasum` | PowerShell only |
+| `paste-utf8` | `wl-copy`, `xclip` or `xsel` and a desktop session | `pbcopy` | `Set-Clipboard` |
+| `pull-text` | `python3` | `python3` | PowerShell only |
+| `pull-optical` | `python3` or a browser | `python3` or a browser | PowerShell or a browser |
 
-# Clear screen, run command, print exit status and an end marker
-JKVM_PASSWORD_FILE="$SECRET_FILE" $CLI --host "$HOST" \
-  type -e 'clear; systemctl status nginx --no-pager | head -n 30; echo "=== DONE:$? ==="\n'
-sleep 1.5
-JKVM_PASSWORD_FILE="$SECRET_FILE" $CLI --host "$HOST" snap /tmp/jetkvm-latest.png
-$CLI crop /tmp/jetkvm-latest.png /tmp/jetkvm-zoom.png top-left
-```
+macOS has no `python3` until the Command Line Tools are installed; without them it opens an install dialog. Use the HTML sender of `pull-optical` there.
 
-Then read `/tmp/jetkvm-zoom.png` (much sharper legibility than full 1920x1080).
+Opening a shell: Windows `jk key win+r`, then `jk type -e 'powershell\n'`. macOS `jk key cmd+space`, then `jk type -e 'terminal\n'`. Linux desktops often use `ctrl+alt+t`, and `ctrl+alt+f3` opens a text console. Take a `snap` after each step, and switch the IME to English first.
 
-### Reading Long Output in Pages
+## 1. Shell Inspection
 
-```bash
-JKVM_PASSWORD_FILE="$SECRET_FILE" $CLI --host "$HOST" \
-  type -e 'journalctl -u myservice -n 200 --no-pager > /tmp/log.txt; wc -l /tmp/log.txt\n'
-sleep 1
-JKVM_PASSWORD_FILE="$SECRET_FILE" $CLI --host "$HOST" \
-  type -e 'clear; sed -n "1,35p" /tmp/log.txt\n'
-sleep 1
-JKVM_PASSWORD_FILE="$SECRET_FILE" $CLI --host "$HOST" snap /tmp/jetkvm-page1.png
-$CLI crop /tmp/jetkvm-page1.png /tmp/jetkvm-page1-crop.png top-left
-```
-
-### Escaping Stuck Pagers or Prompts
-
-If the screen is stuck inside `less`, `man`, or a running command:
-- `key q` (exit `less`/`man`)
-- `key ctrl+c` (interrupt foreground process)
-- `key esc` then `type -e ':q!\n'` (exit `vim` without saving)
-
-## 2. Transferring Small Scripts/Files Without Network (Base64 + SHA256)
-
-For small text scripts (a few KB), base64 avoids shell quoting and keyboard layout issues:
-
-1. Locally on remote host B, encode `script.sh` as single-line base64 and compute its SHA256.
-2. On target A via JetKVM (split into ~500-char chunks if long):
-   ```bash
-   JKVM_PASSWORD_FILE="$SECRET_FILE" $CLI --host "$HOST" \
-     type -e "printf '%s' '$B64' | base64 -d > /tmp/script.sh && sha256sum /tmp/script.sh\n"
-   ```
-3. Snapshot and verify the printed SHA256 matches before executing.
-
-## 3. Transferring Large Files or ISOs (Virtual Media)
-
-For packages, archives, or bootable ISOs hosted on an HTTP server reachable by JetKVM (requires user approval before mounting):
+Keep output to about 35 lines and mark the end:
 
 ```bash
-JKVM_PASSWORD_FILE="$SECRET_FILE" $CLI --host "$HOST" media mount-url --mode CDROM http://<host-b>/payload.iso
-# On target Linux A: lsblk -> mount /dev/sr0 /mnt
-# Always eject when done:
-JKVM_PASSWORD_FILE="$SECRET_FILE" $CLI --host "$HOST" media unmount
+# Linux / macOS
+jk type -e 'clear; df -h | head -n 30; echo "=== DONE ==="\n'
+# Windows PowerShell
+jk type -e 'cls; Get-Volume | Select-Object -First 30; "=== DONE ==="\n'
+
+sleep 1.5; jk snap /tmp/jk.png && jk crop /tmp/jk.png /tmp/jk-zoom.png top-left
 ```
 
-## 4. BIOS / Boot Menu / Recovery
+For long output, write it to a file and page: `sed -n '1,35p' /tmp/log.txt`, or `Get-Content $env:TEMP\log.txt | Select-Object -Skip 0 -First 35`.
 
-- Many BIOS/UEFI screens ignore absolute mouse coordinates; drive them exclusively with `key` (`f2`, `f12`, `delete`, `esc`, `up`, `down`, `left`, `right`, `enter`).
-- Use `key --hold 3000 f12` or repeat `key f2` right after reboot when entering firmware setup.
-- Use `wait` to block until a boot loader or login prompt finishes rendering.
+With `type -e`, write Windows paths with `\\`: `C:\temp` would contain a Tab.
 
-## 5. Troubleshooting Quick Checks
+Stuck screens: `key q` leaves `less` and `man`; `key ctrl+c` interrupts; `key esc` and `type -e ':q!\n'` leave `vim` without saving.
 
-- **No HDMI signal on Linux (`amdgpu` / headless boot)**:
-  - Check `info` → look at `getVideoState.ready`, `width`, `height`, `fps`.
-  - On multi-HDMI AMD mini PCs, one port may use an internal DP→HDMI bridge that conflicts with JetKVM's capture chip; switching to the other HDMI port often fixes it immediately.
-  - JetKVM Mini native HDMI capture maxes out at **1080p@30Hz** or **720p@60Hz**.
-- **Browser UI says "Connecting to device"**:
-  - Expected briefly while the CLI holds the single WebRTC session. Refresh/click the browser tab after the CLI finishes.
+## 2. Send a File with HID (`push`)
+
+Focus a shell on the target, then:
+
+```bash
+jk push --file ./fix.sh  --dest /tmp/fix.sh          --os linux
+jk push --file ./fix.sh  --dest '~/fix.sh'           --os macos
+jk push --file ./fix.ps1 --dest 'C:\Users\Public\fix.ps1' --os windows
+```
+
+Quote `~` so that your own shell does not expand it. `$HOME` and `$env:TEMP` in `--dest` are taken literally. The directory of `--dest` must exist. File permissions are not transferred (`chmod +x` if needed).
+
+**1. Estimate.** `--dry-run` prints `estimatedSeconds` for each speed. 10 KB of incompressible data takes about 10 minutes at `safe`, 5 at `fast` and 3 at `turbo`; text compresses well. Start with `safe`, and go faster only after a verified transfer on that target. For much larger files use [virtual media](#7-opt-in-virtual-media-and-wake-on-lan).
+
+**2. Verify on the screen.** The CLI cannot see the result: `ok: true, verified: false` means typed.
+
+```bash
+sleep 2; jk snap /tmp/push.png
+```
+
+- `JK_PUSH_OK:<sha256>` equal to `expectedMarker`: done. The staged chunks have been removed.
+- `JK_PUSH_FAIL:<hash>`: some characters were lost or changed. `--dest` was not written and the chunks remain.
+- Neither: the command is still running, or a shell error is on the screen.
+
+**3a. Resume an interrupted push.** Give `--resume-file` from the start, and repeat the same command after an interruption:
+
+```bash
+jk key ctrl+c        # clear a half-typed line
+jk push --file ./fix.sh --dest /tmp/fix.sh --os linux --resume-file ./fix.resume.json
+```
+
+It skips chunks that were *typed*, not chunks that were verified. It therefore does not repair a `JK_PUSH_FAIL`.
+
+**3b. Repair damaged chunks.** Chunks are in `/tmp/jk_<transferId>/c0000...`, or `$env:TEMP\jk_<transferId>\` on Windows. Every chunk except the last must be `--chunk-size` (1024) bytes long:
+
+```bash
+jk type -e 'clear; wc -c /tmp/jk_<transferId>/c*\n'                                        # Linux / macOS
+jk type -e 'cls; Get-ChildItem $env:TEMP\\jk_<transferId> | Select-Object Name,Length\n'   # Windows
+```
+
+If all lengths are right, compare the CRC32 values with those in `--dry-run`. On Linux or macOS with `python3`:
+
+```bash
+jk type "$(cat <<'EOT'
+clear; python3 -c 'import zlib,glob; [print(f[-5:], "%08x" % zlib.crc32(open(f,"rb").read())) for f in sorted(glob.glob("/tmp/jk_<transferId>/c*"))]'
+EOT
+)"
+jk key enter
+```
+
+Then type only the bad chunks. Keep the file, `--dest`, `--os`, `--compress` and `--chunk-size` the same, because they determine the transfer ID:
+
+```bash
+jk push --file ./fix.sh --dest /tmp/fix.sh --os linux --only-chunks 3,7
+```
+
+If you cannot find the damage, repeat the whole push at `--speed safe` without `--resume-file`.
+
+## 3. Korean and Unicode Input
+
+### Main path: `paste-utf8`
+
+It types an ASCII command into a **shell**, which sets the clipboard. It works for Hangul, emoji and line breaks. The IME must be in English mode while the command is typed.
+
+```bash
+jk paste-utf8 '안녕하세요, 점검 결과입니다.' --os windows   # focus: PowerShell
+jk mouse click 800 420                                   # focus the app that should receive it
+jk key ctrl+v                                            # macOS: cmd+v; Linux terminals: ctrl+shift+v
+```
+
+- `--paste` pastes right away into whatever has focus, which is normally the shell itself. Use the separate steps above for another app.
+- It replaces the user's clipboard contents.
+- Long text: `--file report.txt`.
+- On Linux, `JK_CLIP_ERROR` on the screen means that no clipboard tool works. A text console or a server without a desktop has no clipboard. To write a Korean file there, use `push`.
+
+### GUI without a shell: `type-ko`
+
+```bash
+jk type-ko '홍길동 abc 123' --os windows --auto-toggle
+```
+
+| Target | Default toggle | Alternatives (`--toggle`) |
+|---|---|---|
+| Windows (Microsoft IME) | `Hangeul` | `RightAlt` on 101-key layouts |
+| macOS | `CapsLock`, if "Use Caps Lock to switch to and from ABC" is on | `Ctrl+Space` |
+| Linux (IBus/Fcitx) | `Shift+Space` | `Hangeul`, `RightAlt` |
+
+1. Find the current mode on the screen (tray or menu bar icon, or type one letter). The CLI assumes English; add `--start-hangul` if it is Hangul.
+2. `--auto-toggle` switches only between Hangul and Latin letters. Spaces, digits and punctuation do not cause a switch, except the backquote.
+3. The JSON result has `endsInHangul`. Switch back with `jk key Hangeul` (or that OS's key) before you type shell commands.
+4. Verify with `snap`. Hanja, emoji and other characters are refused; use `paste-utf8`.
+
+## 4. Read Text Back Exactly (`pull-text`)
+
+For logs and configs where a misread character matters. Each line carries a hash, so reading errors are detected.
+
+```bash
+# 1. Show lines 1-30 on the target (focus: shell, or PowerShell with --os windows)
+jk type -e 'clear\n'
+jk pull-text emit --path /var/log/app.log --os linux --start 1 --count 30 --type
+sleep 1; jk snap /tmp/page.png
+
+# 2. Read the image and write every JK|... line, including JK|END, to page.txt. Then:
+jk pull-text verify --input page.txt --start 1 -o part1.txt
+```
+
+- Exit code 1: read the lines in `missingLines` again, from a tighter `crop`, and append them to the same file. A correct reading replaces a damaged one. Never "correct" a hash to make it match.
+- Verify each range on its own with its `--start`, and concatenate the parts.
+- Transcribe one `JK|` record per line. Join records that the terminal wrapped.
+- Text mode normalizes line endings to LF and ends the output with a newline. Use **`--base64`** in both `emit` and `verify` for byte-exact copies and for text with tabs or control characters. Line numbers then count base64 lines of 76 characters.
+- Without `--type`, `emit` only prints the command. To type it yourself, use `type` without `-e`, because the command contains backslashes.
+- For binaries or many pages, use `pull-optical`.
+
+## 5. Receive Files as 2D Barcodes (`pull-optical`)
+
+The target shows a file as black and white barcode frames. The CLI decodes them from the video and pages the sender with keystrokes. Each frame has a CRC and the whole file is checked with SHA-256. At the default 48x28 grid a frame carries 133 bytes, so this suits files of some KB to some tens of KB.
+
+**Terminal sender** (Linux/macOS with Python 3, or PowerShell):
+
+```bash
+# Linux / macOS
+jk pull-optical emit-encoder --mode ansi --os linux -o /tmp/jkopt.py
+jk push --file /tmp/jkopt.py --dest /tmp/jkopt.py --os linux        # check JK_PUSH_OK
+jk type -e 'python3 /tmp/jkopt.py /var/log/app.log\n'
+
+# Windows
+jk pull-optical emit-encoder --mode ansi --os windows -o /tmp/jkopt.ps1
+jk push --file /tmp/jkopt.ps1 --dest 'C:\Users\Public\jkopt.ps1' --os windows
+jk type 'powershell -ExecutionPolicy Bypass -File C:\Users\Public\jkopt.ps1 -Path C:\Logs\app.log -Gzip'
+jk key enter
+
+# Then, with the first frame fully visible
+jk snap /tmp/frame.png
+jk --timeout 30m pull-optical capture -o ./app.log
+jk type -e 'q\n'                                                     # close the sender
+```
+
+The terminal needs at least 104 columns and 34 rows. Maximize the window or reduce the font size.
+
+**Browser sender** (any desktop OS, no Python needed):
+
+```bash
+jk pull-optical emit-encoder --mode html -o /tmp/jkopt.html
+jk push --file /tmp/jkopt.html --dest /tmp/jkopt.html --os macos
+jk type -e 'open /tmp/jkopt.html\n'          # Linux: xdg-open; Windows: start
+```
+
+1. Choose the file with the page's file button, and tick `gzip` *before* that if you want it.
+2. **Click on the barcode.** While the file button or text box has focus, the page ignores the paging keys.
+3. Make sure that the IME is in English and CapsLock is off; `capture` does not check them.
+4. Run `capture` as above.
+
+If it does not finish:
+
+- `no optical frame was recognized`: the frame is cut off, covered or scaled, or `--cols`/`--rows` differ. Test with `jk snap f.png` and `jk pull-optical decode-image f.png`.
+- `Gave up after N frame requests`: the keys do not reach the sender. Check focus, or raise `--max-arq`.
+- `the screen shows another transfer`: the sender was restarted with other content. Start `capture` again.
+- Frames received so far are not kept between runs.
+- If typing is not possible, press `a` (autoplay) in the browser sender and use `--no-arq`.
+
+Remove the sender from the target when you are done.
+
+## 6. Wait, Record, BIOS and Recovery
+
+### Wait for a region to change and settle
+
+```bash
+jk wait /tmp/after.png -t 10m --area bottom --settle 5s          # installer progress has stopped
+jk wait /tmp/login.png -t 5m --area 800x400+560+340 --settle 3s  # login dialog has appeared
+```
+
+`--area` ignores clocks and spinners elsewhere. A blinking cursor inside the area can prevent settling; raise `--threshold` (e.g. `0.03`). For a small change in a large screen, narrow the area instead. If HDMI drops during a reboot, `wait` can fail: retry it once `info` shows `ready`.
+
+### Record
+
+```bash
+jk record -o /tmp/boot.mp4 --duration 2m      # .mp4 needs ffmpeg; .h264 does not
+```
+
+Run `serve` first to send input while recording. Only one recording can run at a time.
+
+### BIOS, boot menu and recovery
+
+- Prefer keys: `f2`, `f12`, `delete`, `esc`, arrows, `enter`. After a reboot, repeat `jk key f2` or hold it with `jk key --hold 3000 f12`.
+- If absolute positions are ignored, use relative movement. Go to a corner first, then move in small steps and check each with `snap`, because acceleration changes the distance:
+  ```bash
+  jk mouse rel -4000 -4000      # top-left corner
+  jk mouse rel 300 200
+  jk mouse rel -b left 0 0      # click in place
+  ```
+- `paste-utf8` and `push` need a shell of the running OS. A Linux rescue shell usually has what `push` needs; check for `base64` and `sha256sum`.
+
+## 7. Opt-in: Virtual Media and Wake-on-LAN
+
+These present a USB drive to the target or change its power state. Get the user's approval first.
+
+### Local files as an ISO: `media push`
+
+```bash
+jk media push ./payload-dir --hold 30m &      # or a single file; runs until --hold or Ctrl-C
+```
+
+It builds an ISO 9660 + Joliet image in memory, serves it from this computer and mounts it as a CD-ROM. The JetKVM must be able to reach this computer: allow the port in the firewall, and set `--advertise-host` if the detected address is wrong (VPN, several interfaces). Files are limited to 4 GiB each.
+
+| Target | Read it |
+|---|---|
+| Linux | `lsblk`, then `sudo mount -o ro /dev/sr0 /mnt`. Afterwards `sudo umount /mnt` |
+| macOS | `/Volumes/JETKVM`. Afterwards `diskutil eject /Volumes/JETKVM` |
+| Windows | `Get-Volume` shows the `JETKVM` CD drive. Eject it in Explorer |
+
+Eject on the target, then end the command. It unmounts on exit; if it was killed, run `jk media unmount`.
+
+### Boot images
+
+**Do not use `media push` for an `.iso` or `.img`**: the target would see a disc with that file on it and could not boot. Instead:
+
+```bash
+jk media upload ./installer.iso
+jk media mount-storage installer.iso CDROM       # .img: Disk
+# or, without storage, from an HTTP server the JetKVM can reach
+jk media mount-url http://192.168.0.10/installer.iso CDROM
+```
+
+`media upload` resumes a partial upload of the same name and warns about it. If the earlier file was different, run `jk media delete installer.iso.incomplete` and upload again.
+
+### Waking the target
+
+```bash
+jk wake                              # USB wake from sleep
+jk wol send aa:bb:cc:dd:ee:ff        # needs Wake-on-LAN in the BIOS and OS, and the same LAN as the JetKVM
+```
+
+## 8. JetKVM Mini `0.5.25` / `0.5.26`
+
+- **HTTP API** (`JKVM_TOKEN_FILE`): `POST /api/rpc` accepts at most 64 KiB and one request at a time; the CLI queues its calls. Do not run several CLI processes with a token in parallel.
+- **A person has priority**: for 5 seconds after human input the device refuses calls with `-32005`. The CLI retries up to 5 times, 1.2 s apart, then fails. Wait instead of looping.
+- **`snap --http`** returns a JPEG of at most 1280x720. A full 1080p screen is scaled down and can lose up to 14 px at the right and bottom edges, which can hide a taskbar or prompt. A region of at most 1280x720 is an exact 1:1 crop:
+  ```bash
+  JKVM_TOKEN_FILE="$TOKEN_FILE" jk snap --http --region 0,360,1280,720 /tmp/part.jpg
+  ```
+  Plain `snap` has no such limit.
+- **Storage** needs a TF (microSD) card. Without one, `media upload`, `mount-storage` and `download` do not work; `media push` and `mount-url` do not need it.
+- **Wi-Fi model (Mini W)**: video pauses during `media upload`. Do not take that for a lost connection.
+- **Not supported**: ATX and DC power control, CDC-ACM serial, a shell on the device.
+- **Video input**: at most 1080p at 30 Hz, or 720p at 60 Hz.
+
+## 9. Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| `No HDMI signal detected` | `info` → `getVideoState`. Wake the display with a key press. On AMD mini PCs try the other HDMI port: one may use an internal DP-to-HDMI bridge that the capture chip dislikes |
+| Letters in the wrong case | CapsLock: use `--fix-capslock` |
+| Shell commands come out as Hangul | The IME is in Hangul mode. Press its toggle key, `ctrl+c`, and retype |
+| Symbols wrong (`@` and `"` swapped) | The target's layout differs: `-l en-UK`, or set the layout on the JetKVM |
+| Characters lost or repeated | Use `--speed safe`. For `type`, also try a larger `-d` |
+| `Human currently has control` | The user is operating the target. Wait until they return control |
+| `Timed out waiting for device lock` | Another command or a `serve` is using the device. Check `serve status` |
+| Browser shows "Connecting to device" | A direct command took the only WebRTC session. Reload the tab, or use `serve` |
+| `401` | Password file missing or wrong. For the HTTP API, check the token |
+| Absolute clicks land wrong | Multiple displays or a BIOS: use `mouse rel` or keys |
+| Input still running | `jk cancel` |

@@ -1,116 +1,118 @@
 ---
 name: jetkvm
-description: Control a physical or air-gapped computer connected to a JetKVM or JetKVM Mini over WebRTC (HDMI video + USB keyboard/mouse + virtual media) using a portable standalone CLI (macOS, Linux, Windows) with zero stored credentials and no browser, ffmpeg, or target-side agent. Use when asked to view the screen, run commands on an air-gapped machine, troubleshoot boot/BIOS/UEFI, interact with a GUI, or mount virtual media via JetKVM. Triggers include "jetkvm", "에어갭 장비 제어", "KVM 화면 봐줘", "리눅스 서버 KVM으로 접속", "BIOS 조작", "원격 장비 화면 캡처".
-compatibility: Node.js 20+ (macOS, Linux, Windows). No ffmpeg or npm install required; optional ffmpeg fallback only for non-Baseline H.264 profiles.
+description: Control a physical or air-gapped Linux, macOS or Windows computer through a JetKVM or JetKVM Mini, using only HDMI video and USB HID, with nothing installed on the target. A single-file Node CLI takes screenshots, waits for a screen region to change or settle, records H.264, types and clicks (drag, relative mouse), enters Korean/Unicode text, sends files by keystrokes, reads text and 2D barcode frames back from the screen, mounts virtual media, and handles Bearer API tokens and multiple device profiles. Use when asked to view a KVM screen, run commands or move files on an air-gapped machine, troubleshoot boot/BIOS/UEFI, or operate a remote GUI. Triggers include "jetkvm", "에어갭 장비 제어", "KVM 화면 봐줘", "리눅스 서버 KVM으로 접속", "BIOS 조작", "원격 장비 화면 캡처", "에어갭으로 파일 보내줘", "KVM으로 한글 입력".
+compatibility: Node.js 20+ (macOS, Linux, Windows). No npm install required. ffmpeg is needed only for MP4 recording and as a fallback for non-Baseline H.264 profiles.
 ---
 
 # JetKVM Physical Computer Operator
 
-Operate a target machine attached to a **JetKVM** or **JetKVM Mini** over direct network / Tailscale using the bundled standalone single-file CLI (`scripts/jetkvm.mjs` in this skill's directory).
+Operate a target machine attached to a **JetKVM** or **JetKVM Mini** with the bundled CLI, `scripts/jetkvm.mjs` in this skill's directory.
 
-- **Portable & zero-install**: `scripts/jetkvm.mjs` bundles WebRTC, WebSocket, TinyH264 WASM decoding, PNG encode/crop, and a built-in **multiplexing live viewer proxy** — runs directly on **macOS, Linux, and Windows** with **only Node.js 20+** (no `npm install`, no `node_modules`, no `ffmpeg` required).
-- **Multiplexed live viewing**: Run `serve` (alias `proxy`) to hold a single WebRTC session to JetKVM while streaming zero-transcode H.264 to one or more browser viewers (or T3 Code's Preview panel) **and** routing all CLI commands (`snap`, `type`, `key`, `mouse`, `wait`, `rpc`) seamlessly with sub-second latency.
-- **Zero target setup**: Nothing is installed on the controlled machine; works in BIOS/UEFI, installers, and air-gapped OSes.
-- **Zero stored credentials**: Passwords and auth cookies are never written to disk.
+Principles, in order of preference:
 
-## Invocation & Ephemeral Secret Flow
+1. **USB HID + HDMI first.** Keystrokes and mouse go in, pixels come out. This works in BIOS/UEFI, installers and air-gapped systems.
+2. **Nothing installed on the target.** File and text transfer use the shell and tools the target already has. No agent and no OS service.
+3. **No dependence on storage.** Virtual media and JetKVM storage are opt-in, for payloads too large to type.
+4. **Linux, macOS and Windows targets.** Pass `--os linux|macos|windows` to transfer and Korean input commands. Without `--os` or a profile OS, the default is `linux`.
 
-Let `SKILL_DIR` be the directory containing this `SKILL.md`.
-`scripts/jetkvm.mjs` is pre-bundled and ready to run directly (source lives in `src/jetkvm/` of the skills repo; run `npm test && npm run bundle` there if you modify the TypeScript source).
+## Setup and Credentials
 
-Every shell command runs in a fresh environment — pass `--host` (or `JKVM_HOST`) and `JKVM_PASSWORD_FILE` on each invocation:
+Let `SKILL_DIR` be the directory containing this file. Shells do not keep state between calls, so define this helper at the start of each command. All examples here and in the references use it:
 
-1. If the user has not provided the JetKVM host URL yet, ask concisely for it (e.g. `http://jetkvm-xxxx.tailXXXX.ts.net` or LAN IP).
-2. Check reachability without auth or WebRTC interruption:
-   ```bash
-   node "$SKILL_DIR/scripts/jetkvm.mjs" --host "$HOST" status
-   ```
-3. If the device requires a local password (`401 unauthorized`), call **`request_secret`** with **`delivery: "file"`** so the user enters it in a private card (never ask for passwords in plain chat, never save passwords or `.env` files to disk).
-4. Pass the returned ephemeral secret file path via `JKVM_PASSWORD_FILE` (never print it, never pass passwords in CLI args):
+```bash
+jk() { JKVM_PASSWORD_FILE="$SECRET_FILE" node "$SKILL_DIR/scripts/jetkvm.mjs" --host "$HOST" "$@"; }
+```
 
-   **macOS / Linux (bash/zsh):**
-   ```bash
-   JKVM_PASSWORD_FILE="$SECRET_FILE" \
-   node "$SKILL_DIR/scripts/jetkvm.mjs" --host "$HOST" snap /tmp/jetkvm-latest.png
-   ```
+PowerShell: `$env:JKVM_PASSWORD_FILE = $SECRET_FILE; node "$SKILL_DIR\scripts\jetkvm.mjs" --host $HOST_URL snap "$env:TEMP\jetkvm-latest.png"`
 
-   **Windows (PowerShell):**
-   ```powershell
-   $env:JKVM_PASSWORD_FILE = $SECRET_FILE
-   node "$SKILL_DIR\scripts\jetkvm.mjs" --host $HOST snap "$env:TEMP\jetkvm-latest.png"
-   ```
+1. If no profile exists (`device list`) and the user gave no URL, ask for it (LAN IP or e.g. `http://jetkvm-xxxx.tailXXXX.ts.net`).
+2. Probe with `jk status`. It needs no login and interrupts nobody.
+3. If a command fails with 401, call **`request_secret`** with **`delivery: "file"`** and pass the returned path as `JKVM_PASSWORD_FILE`. Never ask for a password in chat, put one in arguments, print it, or save it to a file yourself.
+4. If the user has an API token, pass its file as `JKVM_TOKEN_FILE`. `info`, `display`, `media`, `wake`, `wol`, `jiggler`, `rpc` and `snap --http` can use it without opening WebRTC. Keyboard, mouse, video and `media upload` still need the password, if the device has one.
+
+**Several devices.** `device add NAME --host URL --os windows --password-file PATH --default` stores metadata and *paths* only, never a password or token. The files must be ones the user manages; `request_secret` files are temporary. Then use `--device NAME` instead of `--host`.
+
+- `--device NAME` outranks `JKVM_HOST`.
+- With only `JKVM_DEVICE` set, a different `--host` ignores that profile and never receives its credentials.
+- `--device NAME --host URL` means "this device at another address": it **does** send the profile's credentials to that URL.
+- Do not set `JKVM_DEVICE` and `JKVM_HOST` to different machines. The `--host` protection does not cover that combination.
 
 ## Core Loop: Observe → Act → Verify
 
-1. **Observe first**: Capture a screenshot and inspect it with your image-reading tool before sending any input.
+1. **Observe**: capture the screen and read the image before any input. Crop to read small console text (local, no connection).
    ```bash
-   JKVM_PASSWORD_FILE="$SECRET_FILE" node "$SKILL_DIR/scripts/jetkvm.mjs" --host "$HOST" snap "$OUT"
+   jk snap "$OUT"
+   jk crop "$OUT" "$ZOOM" top-left      # or top, center, ..., WxH+X+Y
    ```
-   - On 1080p CLI consoles, text in the top-left corner can be small. Crop locally before reading (no KVM connection needed):
-     ```bash
-     node "$SKILL_DIR/scripts/jetkvm.mjs" crop "$OUT" "$ZOOM" top-left
-     ```
-     Presets: `top-left`, `top-right`, `bottom-left`, `bottom-right`, `top`, `bottom`, `left`, `right`, `center`, or `WxH+X+Y`.
-2. **Act conservatively**: Send one logical step at a time.
+2. **Act**: one logical step at a time, with related text in a single `type`.
    ```bash
-   JKVM_PASSWORD_FILE="$SECRET_FILE" node "$SKILL_DIR/scripts/jetkvm.mjs" --host "$HOST" type -e 'uname -a\n'
-   JKVM_PASSWORD_FILE="$SECRET_FILE" node "$SKILL_DIR/scripts/jetkvm.mjs" --host "$HOST" key ctrl+c
-   JKVM_PASSWORD_FILE="$SECRET_FILE" node "$SKILL_DIR/scripts/jetkvm.mjs" --host "$HOST" mouse click 960 540
+   jk type -e 'uname -a\n'
+   jk key ctrl+c
+   jk mouse click 960 540
    ```
-3. **Verify**: Wait for the screen to update, then capture and inspect.
+3. **Verify**: capture again, or wait for a slow operation.
    ```bash
-   JKVM_PASSWORD_FILE="$SECRET_FILE" node "$SKILL_DIR/scripts/jetkvm.mjs" --host "$HOST" wait "$AFTER" -t 15s
-   # or:
-   sleep 1 && JKVM_PASSWORD_FILE="$SECRET_FILE" node "$SKILL_DIR/scripts/jetkvm.mjs" --host "$HOST" snap "$AFTER"
+   jk wait "$AFTER" -t 60s --area bottom --settle 2s
    ```
+   `wait` compares with the screen at the moment it starts. If the change may already be over, use `sleep 1` and `snap`; otherwise `wait` times out with exit code 1.
 
-## Essential Operational Rules
+## Which Command to Use
 
-### One Active WebRTC Session at a Time & Multiplexing (`serve`)
+| Situation | Command |
+|---|---|
+| ASCII text or a shell command | `type` (`-- '-la'` for text starting with `-`) |
+| Korean, emoji or any Unicode, with a shell available | `paste-utf8`: sets the clipboard through the shell; then focus the app and paste |
+| Korean in a GUI without a shell (login form, search box) | `type-ko`: types through the target's own 2-beolsik IME |
+| Send a script or a file of some KB, any OS | `push`: types it, verified by SHA-256 on the target |
+| Read a log or config exactly | `pull-text emit` → read the screen → `pull-text verify` |
+| Receive a binary, or more than a few screens of text | `pull-optical`: 2D barcode frames, checked and re-requested automatically |
+| Payload too large to type, and USB media is allowed | `media push FILE_OR_DIR`: serves it as an ISO |
+| Boot from an `.iso`/`.img` | `media upload` + `media mount-storage`, or `media mount-url`. **Not** `media push`, which wraps the image as a file inside another ISO |
+| BIOS or installer that ignores absolute mouse positions | `key`, or `mouse rel` |
+| Wait for a boot, install or progress screen | `wait --area ... --settle ...` |
+| Keep evidence of a glitch or boot sequence | `record -o out.mp4` |
+
+Step-by-step recipes per OS are in [references/airgap-patterns.md](references/airgap-patterns.md).
+
+**`push` reports typing, not success.** `ok: true` with `verified: false` only means that the input was typed. The file arrived only if the target's screen shows `JK_PUSH_OK:<sha256>` with the `expectedMarker` hash. The staged chunks are deleted only on success, so a failed push can be repaired.
+
+## Sessions and Live Viewing (`serve`)
+
 JetKVM accepts **one WebRTC session at a time**.
-- **Direct mode (default)**: Every command except `status` and `crop` opens a brief WebRTC session (temporarily disconnecting an open JetKVM browser tab), executes, and closes cleanly.
-- **Multiplexing mode (`serve` / `proxy`)**: When the user wants to **watch the screen live** alongside agent actions (or for fast multi-step sessions), start the built-in local multiplexing proxy as a background daemon (`IsDaemon: true`):
-  ```bash
-  JKVM_PASSWORD_FILE="$SECRET_FILE" \
-  node "$SKILL_DIR/scripts/jetkvm.mjs" --host "$HOST" serve
-  ```
-  - Prints a single JSON line containing `url` (`http://127.0.0.1:<port>/?token=...`) and `port`.
-  - All subsequent `jetkvm.mjs` commands for the same `--host` **automatically discover and route through the running proxy** (no WebRTC reconnects, no kicking viewers, ~100–300ms latency). Pass `--direct` to bypass.
-  - The built-in web viewer opens in **View Only** mode by default (showing live agent activity) and has a **Take Control** toggle for interactive human keyboard/mouse input (which pauses conflicting CLI input until returned to the agent).
-  - Manage with `serve status`, `serve control agent|user`, and `serve stop` (also auto-exits after `--idle-timeout`, default `30m`, once no viewers are attached).
-  - In T3 Code, you can open the proxy's `port` + path (`/?token=...`) in the Preview panel so the user watches live beside the chat.
-- Use `status` for non-intrusive liveness checks.
-- Batch related text into a single `type` call rather than one call per word.
-- Avoid parallel direct calls against the same device (a cross-platform temp lockfile serializes them automatically).
 
-### Air-Gapped Linux CLI Discipline
-Vision-based terminal control fails when output scrolls off screen. Keep output deterministic and bounded:
-- Start noisy commands with `clear` or redirect and page:
+- **Direct (default)**: each command opens a short session and disconnects an open JetKVM browser tab. A lock file serializes direct commands on this machine.
+- **`serve` (alias `proxy`)**: a local proxy holds one session and shares it. Use it for multi-step work, when the user wants to watch, to act while `record` or `wait` runs, or to hold a mouse button with `mouse down`. Run it as a background process:
   ```bash
-  JKVM_PASSWORD_FILE="$SECRET_FILE" \
-  node "$SKILL_DIR/scripts/jetkvm.mjs" --host "$HOST" type -e 'clear; dmesg | tail -n 30; echo "EXIT=$?"\n'
+  jk serve
   ```
-- For long logs, redirect to `/tmp/out` and page with `sed -n '1,35p' /tmp/out`.
-- Before typing commands, verify the prompt is at a shell (not inside `vim`, `less`, a password prompt, or a hung command).
-- For transferring scripts/files to an air-gapped target, see [references/airgap-patterns.md](references/airgap-patterns.md).
+  It prints one JSON line with `url` and `port`. Later commands for the same device find it automatically. Give the user the URL, or open it in T3 Code's Preview panel. The URL contains an access token, so share it only with the user.
+- `serve status`, `serve control agent|user`, `serve stop`. It exits by itself after 30 minutes without viewers or activity (`--idle-timeout`).
+- **`cancel`** stops running keyboard input at once. Through the proxy it also drops queued input; without one it does not wait for the device lock.
 
-### Keyboard Layout & Special Characters
-- `type` validates every character against the keyboard layout (`en-US` by default, or `en-UK` via `-l` / `JKVM_LAYOUT`). Non-ASCII characters cannot be typed over USB HID; use ASCII/UTF-8 via `base64` if needed.
-- Always pass `--` before text starting with `-`: `type -- '-la'`.
+## Keyboard Notes
+
+- **CapsLock**: `push`, `paste-utf8` and `pull-text emit --type` stop before typing if CapsLock is on. Rerun with `--fix-capslock`; use `--ignore-capslock` only if you know that case does not matter. `type` and `type-ko` only warn unless given `--strict-capslock` or `--fix-capslock`.
+- **IME**: before typing shell commands, make sure that the target is in English input mode. CapsLock checks do not detect Hangul mode.
+- **Layout**: taken from `-l`, `JKVM_LAYOUT`, the profile, then the device. A character missing from the layout is an error and nothing is typed.
+- **Bounded output**: the screen is the only output. Start with `clear`, limit with `head`/`tail`/`sed -n '1,35p'`, and print an end marker.
 
 ## Safety Guardrails
 
-You have **physical keyboard/mouse/boot-level control** over real hardware. Strictly follow these rules:
+You have **physical keyboard, mouse and boot-level control** over real hardware.
 
-1. **Never type blindly**: If `snap` fails (`No HDMI signal`), shows a black screen, or you cannot clearly read the prompt/dialog, stop and diagnose (`info` / `crop` / ask user) before sending keys.
-2. **Require explicit user approval** before any destructive or state-changing action:
-   - Deleting files outside `/tmp`, formatting/partitioning disks (`mkfs`, `dd`, `fdisk`, `parted`, `wipefs`)
-   - Rebooting, shutting down, ATX power actions, BIOS/UEFI changes
-   - Network/firewall/SSH changes that could cut off management access
-   - Mounting/booting Virtual Media ISOs or invoking raw `rpc` methods that modify JetKVM firmware/network/factory state
-3. **Protect secrets**: Never store passwords or auth tokens on disk, never echo passwords into commands/logs, and never capture screens containing typed plaintext secrets unless explicitly instructed.
+1. **Never type blindly.** If `snap` fails (`No HDMI signal`), the screen is black, or you cannot read the prompt, diagnose with `info` and `crop` or ask the user. Check that you are at a shell, not in `vim`, `less` or a password prompt.
+2. **Get explicit approval** before destructive or state-changing actions:
+   - Deleting files outside `/tmp`, formatting or partitioning (`mkfs`, `dd`, `fdisk`, `diskpart`, `diskutil erase*`, `wipefs`)
+   - Reboot, shutdown, power actions, `wake`/`wol send`, BIOS/UEFI changes
+   - Network, firewall or SSH changes that could cut off access
+   - Mounting media, uploading to or deleting from JetKVM storage, `display set|reset`, `wol set`, `jiggler on|off|config`, and any `rpc` call that changes state
+   - Overwriting an existing file with `push --dest`
+3. **Respect human control.** When the user clicks **Take Control** in the viewer, running agent input is cancelled, and further input and state-changing RPCs fail; `snap`, `wait` and read-only RPCs keep working. Wait for the user to return control. Do not run `serve control agent`, `--direct` or `--http` to get around it unless the user asks.
+4. **Stop on trouble.** If input goes to the wrong place, run `cancel` first, then `snap`, then clear the half-typed line with `key ctrl+c`.
+5. **Protect secrets.** Never store passwords or tokens, echo them into commands or logs, or capture screens that show them unless told to.
 
 ## References
 
-- Full CLI commands, key names, mouse, display/EDID, virtual media, and raw RPC: [references/cli-reference.md](references/cli-reference.md)
-- Air-gapped Linux CLI, BIOS/boot recovery, and file transfer recipes: [references/airgap-patterns.md](references/airgap-patterns.md)
+- Every command, flag, default, key name and exit code: [references/cli-reference.md](references/cli-reference.md)
+- Recipes for Linux, macOS and Windows, BIOS, JetKVM Mini limits and troubleshooting: [references/airgap-patterns.md](references/airgap-patterns.md)
+- Source: `src/jetkvm/` in the skills repository. After changing it, run `npm test && npm run bundle` there.
