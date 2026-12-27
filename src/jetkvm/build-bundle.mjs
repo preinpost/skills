@@ -4,7 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const pkgRoot = path.dirname(fileURLToPath(import.meta.url));
-const outFile = path.resolve(pkgRoot, "../../jetkvm/scripts/jetkvm.mjs");
+// The tests pass a path of their own.
+const outFile = path.resolve(process.argv[2] ?? path.join(pkgRoot, "../../jetkvm/scripts/jetkvm.mjs"));
 
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 

@@ -447,7 +447,10 @@ export function textToMacroSteps(
 }
 
 /** Parse e.g. "Ctrl+Alt+Delete". A combo of modifiers alone (e.g. "RightAlt") gives an empty `keys`. */
-export function parseKeyCombo(combo: string, layout: LayoutName = "en-US"): { modifier: number; keys: number[] } {
+export function parseKeyCombo(
+  combo: string,
+  layout: LayoutName | DynamicKeymap = "en-US",
+): { modifier: number; keys: number[] } {
   const parts: string[] = [];
   let current = "";
   for (let i = 0; i < combo.length; i++) {
@@ -477,7 +480,9 @@ export function parseKeyCombo(combo: string, layout: LayoutName = "en-US"): { mo
       continue;
     }
     if ([...raw].length === 1) {
-      const stroke = getCharStroke(raw, layout);
+      const strokes = typeof layout === "string" ? undefined : layout.chars.get(raw);
+      // A dead-key sequence cannot be part of a combo.
+      const stroke = typeof layout === "string" ? getCharStroke(raw, layout) : strokes?.length === 1 ? strokes[0] : undefined;
       if (!stroke) {
         throw new Error(`Unknown key "${raw}" in combo "${combo}"`);
       }
@@ -497,7 +502,7 @@ export function parseKeyCombo(combo: string, layout: LayoutName = "en-US"): { mo
   return { modifier, keys };
 }
 
-export function combosToMacroSteps(combos: string[], layout: LayoutName, holdMs = 50): MacroStep[] {
+export function combosToMacroSteps(combos: string[], layout: LayoutName | DynamicKeymap, holdMs = 50): MacroStep[] {
   const steps: MacroStep[] = [];
   for (const combo of combos) {
     const { modifier, keys } = parseKeyCombo(combo, layout);

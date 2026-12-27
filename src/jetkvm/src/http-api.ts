@@ -217,6 +217,8 @@ export async function uploadStorageFileHttp(opts: {
   cookie: string;
   uploadId: string;
   filePath: string;
+  /** Resume: skip this many bytes (`alreadyUploadedBytes`), which the device already holds. */
+  offset?: number;
   timeoutMs?: number;
   onProgress?: (sent: number, total: number) => void;
 }): Promise<{ bytesSent: number }> {
@@ -226,7 +228,11 @@ export async function uploadStorageFileHttp(opts: {
 
   const stat = await fs.promises.stat(opts.filePath);
   if (!stat.isFile()) throw new Error(`Not a regular file: ${opts.filePath}`);
-  const total = stat.size;
+  const offset = opts.offset ?? 0;
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > stat.size) {
+    throw new Error(`Cannot resume at byte ${offset} of a ${stat.size}-byte file`);
+  }
+  const total = stat.size - offset;
 
   const req = (url.protocol === "https:" ? https : http).request(url, {
     method: "POST",
@@ -257,11 +263,11 @@ export async function uploadStorageFileHttp(opts: {
   let sent = 0;
   const pump = async (): Promise<void> => {
     // `end` keeps a file that grows meanwhile within the declared Content-Length.
-    const chunks = total > 0 ? fs.createReadStream(opts.filePath, { end: total - 1, signal: stop.signal }) : [];
+    const chunks = total > 0 ? fs.createReadStream(opts.filePath, { start: offset, end: stat.size - 1, signal: stop.signal }) : [];
     for await (const chunk of chunks as AsyncIterable<Buffer>) {
       const flushed = req.write(chunk);
       sent += chunk.length;
-      opts.onProgress?.(sent, total);
+      opts.onProgress?.(offset + sent, stat.size);
       if (!flushed) await once(req, "drain", { signal: stop.signal });
     }
     if (sent !== total) throw new Error(`File shrank during upload: read ${sent} of ${total} bytes`);
