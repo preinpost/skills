@@ -10,6 +10,7 @@ const {
   BACK,
   stripAnsi,
   displayWidth,
+  wrappedLineCount,
   visibleWidth,
   formatSkillBadge,
   inspectSkillStates,
@@ -23,6 +24,7 @@ const {
   saveRegistry,
   listSkills,
   listInstalled,
+  collectInstalledDetail,
   runInteractive,
   sync,
 } = require("../bin/install.js");
@@ -530,7 +532,7 @@ test("runInteractive renders 6 actions with status badges and handles update, li
     assert.equal(fs.readFileSync(path.join(alphaDest, "SKILL.md"), "utf8"), "v2");
     assert.equal(fs.readFileSync(path.join(betaDest, "SKILL.md"), "utf8"), "local-edit");
 
-    // 2) List branch: with available shows 업데이트 가능 for outdated copy, CLI list (available=null) shows hash only
+    // 2) List branch: with available enters interactive list, shows badges & detail header, CLI list (available=null) shows hash only
     const oldAlpha2 = writeSkill(oldRepo, "alpha-outdated", "v1");
     fs.cpSync(oldAlpha2, alphaDest, { recursive: true });
     registerCopy(home, "alpha-outdated", alphaDest, hashDir(oldAlpha2));
@@ -541,11 +543,22 @@ test("runInteractive renders 6 actions with status badges and handles update, li
         { name: "down" },
         { name: "down" },
         { name: "down" },
-        { name: "return" },
+        { name: "return" }, // 목록
+        { name: "return" }, // alpha-outdated 상세
+        { name: "backspace" }, // 목록으로
+        { name: "backspace" }, // 메인 허브로
+        { name: "down" },
+        { name: "down" },
+        { name: "down" },
+        { name: "down" },
+        { name: "return" }, // remove
+        { name: "return" }, // 선택 없음으로 종료
       ],
     });
-    assert.match(listTui.logs, /alpha-outdated[\s\S]*업데이트 가능/);
-    assert.match(listTui.logs, /beta-modified[\s\S]*로컬 수정됨/);
+    const listPlain = stripAnsi(listTui.output);
+    assert.match(listPlain, /alpha-outdated\s+↑ 업데이트/);
+    assert.match(listPlain, /beta-modified\s+! 로컬 수정됨/);
+    assert.match(listPlain, /alpha-outdated[\s\S]*업데이트 가능/);
 
     const listCli = await withFakeTTY(() => listInstalled({ ...opts }), {});
     assert.doesNotMatch(listCli.logs, /업데이트 가능/);
@@ -1287,7 +1300,7 @@ test("runInteractive supports multi-step back navigation across all actions", as
   await withEnvAsync(cwd, home, {}, async () => {
     const headBefore = runGit(bare, ["rev-parse", "HEAD"]);
 
-    // 1) add: skill pick -> back -> main -> add -> select skill -> repo pick -> back -> skill pick (preserves checked) -> back -> main -> list
+    // 1) add: skill pick -> back -> main -> add -> select skill -> repo pick -> back -> skill pick (preserves checked) -> back -> main -> exit
     const addRes = await withFakeTTY(() => mod.runInteractive({ ...baseOpts }, available, { privateChecked: true }), {
       steps: [
         { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // add
@@ -1296,30 +1309,30 @@ test("runInteractive supports multi-step back navigation across all actions", as
         { name: "space" }, { name: "return" }, // check new-local -> repo pick
         { name: "escape" }, // back from repo pick -> skill pick (should keep new-local checked)
         { name: "backspace" }, // back from skill pick -> main
-        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // list
+        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
       ],
     });
-    assert.equal(addRes.result.action, "list");
+    assert.equal(addRes.result.action, "remove");
     assert.equal(runGit(bare, ["rev-parse", "HEAD"]), headBefore);
     const addSkillReturnFrame = addRes.frames.find((f, idx) => idx > 0 && stripAnsi(f).includes("? 레포에 올릴 스킬") && stripAnsi(f).includes("◉ new-local"));
     assert.ok(addSkillReturnFrame, "expected add skill checklist to preserve checked state after back");
 
-    // 2) sync: skill checklist -> commit msg -> Esc -> skill checklist (preserves checked) -> back -> main -> list
+    // 2) sync: skill checklist -> commit msg -> Esc -> skill checklist (preserves checked) -> back -> main -> exit
     const syncRes = await withFakeTTY(() => mod.runInteractive({ ...baseOpts }, available, { privateChecked: true }), {
       steps: [
         { name: "down" }, { name: "down" }, { name: "return" }, // sync
         { name: "return" }, // confirm default checked beta-sync -> commit msg
         { name: "escape" }, // Esc from commit msg -> skill checklist
         { name: "backspace" }, // back from skill checklist -> main
-        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // list
+        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
       ],
     });
-    assert.equal(syncRes.result.action, "list");
+    assert.equal(syncRes.result.action, "remove");
     assert.equal(runGit(bare, ["rev-parse", "HEAD"]), headBefore);
     const syncFrames = syncRes.frames.filter((f) => stripAnsi(f).includes("? 동기화할 스킬") && stripAnsi(f).includes("◉ beta-sync"));
     assert.ok(syncFrames.length >= 2, "expected sync checklist to render twice with preserved check");
 
-    // 3) install: public skills -> scope -> back -> public skills -> back -> main -> list (no opts pollution)
+    // 3) install: public skills -> scope -> back -> public skills -> back -> main -> exit (no opts pollution)
     const installOpts = { ...baseOpts, skills: ["orig"] };
     const instRes = await withFakeTTY(() => mod.runInteractive(installOpts, available, { privateChecked: true }), {
       steps: [
@@ -1327,49 +1340,49 @@ test("runInteractive supports multi-step back navigation across all actions", as
         { name: "space" }, { name: "return" }, // select first skill -> scope
         { name: "backspace" }, // back from scope -> public skills
         { name: "backspace" }, // back from public skills -> main
-        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // list
+        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
       ],
     });
-    assert.equal(instRes.result.action, "list");
+    assert.equal(instRes.result.action, "remove");
     assert.deepEqual(installOpts.skills, ["orig"]);
     assert.equal(installOpts.global, false);
 
-    // 4) remove: skill -> copy pick -> back (files untouched!) -> skill -> back -> main -> list
+    // 4) remove: skill -> copy pick -> back (files untouched!) -> skill -> back -> main -> exit
     const remRes = await withFakeTTY(() => mod.runInteractive({ ...baseOpts }, available, { privateChecked: true }), {
       steps: [
         { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // remove
         { name: "space" }, { name: "return" }, // select alpha-outdated (2 copies) -> copy pick
         { name: "backspace" }, // back from copy pick -> skill pick
         { name: "backspace" }, // back from skill pick -> main
-        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // list
+        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
       ],
     });
-    assert.equal(remRes.result.action, "list");
+    assert.equal(remRes.result.action, "remove");
     assert.equal(fs.existsSync(alphaClaude), true);
     assert.equal(fs.existsSync(alphaAgents), true);
 
-    // 5) update: outdated checklist -> back -> main -> list
+    // 5) update: outdated checklist -> back -> main -> exit
     const updRes = await withFakeTTY(() => mod.runInteractive({ ...baseOpts }, available, { privateChecked: true }), {
       steps: [
         { name: "down" }, { name: "return" }, // update
         { name: "backspace" }, // back -> main
-        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // list
+        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
       ],
     });
-    assert.equal(updRes.result.action, "list");
+    assert.equal(updRes.result.action, "remove");
     assert.equal(fs.readFileSync(path.join(alphaClaude, "SKILL.md"), "utf8"), "v1");
 
-    // 6) add (!privateChecked): warn -> proceed -> skill pick -> back -> warn -> back -> main -> list
+    // 6) add (!privateChecked): warn -> proceed -> skill pick -> back -> warn -> back -> main -> exit
     const addPrivRes = await withFakeTTY(() => mod.runInteractive({ ...baseOpts }, available, { privateChecked: false }), {
       steps: [
         { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // add
         { name: "down" }, { name: "return" }, // 공개 레포만 기준으로 진행
         { name: "backspace" }, // back from skill pick -> private warning
         { name: "escape" }, // back from private warning -> main
-        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // list
+        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
       ],
     });
-    assert.equal(addPrivRes.result.action, "list");
+    assert.equal(addPrivRes.result.action, "remove");
     const privWarnCount = addPrivRes.frames.filter((f) => stripAnsi(f).includes("? 비공개 레포에 접근할 수 없습니다")).length;
     assert.ok(privWarnCount >= 2, "expected private warning prompt to reappear after back from add()");
   });
@@ -1403,33 +1416,33 @@ test("runInteractive supports back navigation in modified-only update and confli
   await withEnvAsync(cwd, home, {}, async () => {
     const headBefore = runGit(bare, ["rev-parse", "HEAD"]);
 
-    // 1) update (modified-only): confirm -> overwrite -> skill list -> back -> confirm -> back -> main -> list
+    // 1) update (modified-only): confirm -> overwrite -> skill list -> back -> confirm -> back -> main -> exit
     const updRes = await withFakeTTY(() => mod.runInteractive({ ...baseOpts }, available, { privateChecked: true }), {
       steps: [
         { name: "down" }, { name: "return" }, // update
         { name: "down" }, { name: "return" }, // 로컬 수정 덮어쓰기
         { name: "backspace" }, // back from 원본으로 덮어쓸 스킬 -> confirm
         { name: "escape" }, // back from confirm -> main
-        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // list
+        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
       ],
     });
-    assert.equal(updRes.result.action, "list");
+    assert.equal(updRes.result.action, "remove");
     assert.equal(fs.readFileSync(path.join(dest, "SKILL.md"), "utf8"), "v2-local");
     const updConfirmFrames = updRes.frames.filter((f) => stripAnsi(f).includes("업데이트할 스킬이 없습니다 (로컬 수정됨 1개)"));
     assert.ok(updConfirmFrames.length >= 2);
     assert.ok(updRes.frames.some((f) => stripAnsi(f).includes("원본으로 덮어쓸 스킬")));
 
-    // 2) sync (conflicted-only): conflict confirm -> force -> skill list -> back -> conflict confirm -> back -> main -> list
+    // 2) sync (conflicted-only): conflict confirm -> force -> skill list -> back -> conflict confirm -> back -> main -> exit
     const syncRes = await withFakeTTY(() => mod.runInteractive({ ...baseOpts }, available, { privateChecked: true }), {
       steps: [
         { name: "down" }, { name: "down" }, { name: "return" }, // sync
         { name: "down" }, { name: "return" }, // 로컬 내용으로 덮어쓰기
         { name: "backspace" }, // back from 동기화할 스킬 -> conflict confirm
         { name: "escape" }, // back from conflict confirm -> main
-        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // list
+        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
       ],
     });
-    assert.equal(syncRes.result.action, "list");
+    assert.equal(syncRes.result.action, "remove");
     assert.equal(runGit(bare, ["rev-parse", "HEAD"]), headBefore);
     const conflictFrames = syncRes.frames.filter((f) => stripAnsi(f).includes("원본도 함께 바뀐 스킬이 있습니다"));
     assert.ok(conflictFrames.length >= 2);
@@ -1483,10 +1496,10 @@ test("runInteractive remove resets modChoice cursor when selected skill changes"
         { name: "space" }, { name: "down" }, { name: "space" }, { name: "return" }, // switch to mod-b -> confirmMod (should reset cursor to 0)
         { name: "backspace" }, // back to 삭제할 스킬
         { name: "backspace" }, // back to main
-        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // list
+        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
       ],
     });
-    assert.equal(res.result.action, "list");
+    assert.equal(res.result.action, "remove");
     for (const d of dirs) assert.equal(fs.existsSync(d), true);
 
     const confirmFrames = res.frames.filter((f) => stripAnsi(f).includes("? 로컬 수정된 사본이 포함되어 있습니다"));
@@ -1555,4 +1568,595 @@ test("input Esc clear uses rl.getCursorPos().rows for exact_40 and cursor_left_a
     if (prevTerm === undefined) delete process.env.TERM;
     else process.env.TERM = prevTerm;
   }
+});
+
+test("select renders header, clears wrapped header lines accurately on BACK and done", async () => {
+  const origStdout = process.stdout;
+  const origStdin = process.stdin;
+  const runCase = async (columns, header, keys) => {
+    const chunks = [];
+    const fakeOut = new EventEmitter();
+    fakeOut.isTTY = true;
+    fakeOut.columns = columns;
+    fakeOut.write = (chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    };
+    const fakeIn = new EventEmitter();
+    fakeIn.isTTY = true;
+    fakeIn.setRawMode = () => {};
+    fakeIn.resume = () => {};
+    fakeIn.pause = () => {};
+    fakeIn.setEncoding = () => {};
+    fakeIn.read = () => null;
+    Object.defineProperty(process, "stdout", { value: fakeOut, configurable: true });
+    Object.defineProperty(process, "stdin", { value: fakeIn, configurable: true });
+    try {
+      const p = select("상세", [{ label: "a" }, { label: "b" }], { allowBack: true, header });
+      await new Promise((r) => setImmediate(r));
+      for (const k of keys) {
+        fakeIn.emit("keypress", "", k);
+        await new Promise((r) => setImmediate(r));
+      }
+      const result = await p;
+      return { result, output: chunks.join(""), frames: chunks };
+    } finally {
+      Object.defineProperty(process, "stdout", { value: origStdout, configurable: true });
+      Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
+    }
+  };
+
+  // 1) Normal width: header appears between question and options, BACK clears exact row count with no checkmark
+  const normal = await runCase(80, ["  ~/.claude/skills/foo  (최신, 2026-12-28)"], [{ name: "backspace" }]);
+  assert.equal(normal.result, BACK);
+  const firstPlain = stripAnsi(normal.frames[0]).trimEnd().split("\n");
+  assert.match(firstPlain[0], /^\? 상세/);
+  assert.equal(firstPlain[1], "  ~/.claude/skills/foo  (최신, 2026-12-28)");
+  assert.match(firstPlain[2], /^❯ a$/);
+  assert.ok(normal.output.endsWith("\x1b[4A\x1b[0J"), `expected 4-line clear, got ${JSON.stringify(normal.output)}`);
+  assert.doesNotMatch(normal.output, /✔/);
+
+  // 2) Narrow columns=40: wrapped header row count is included on move and BACK
+  const longHeader = "  /very/long/path/to/home/.claude/skills/morning-routine  (업데이트 가능, 2026-12-28)";
+  const wrapped = await runCase(40, [longHeader], [{ name: "down" }, { name: "backspace" }]);
+  assert.equal(wrapped.result, BACK);
+  const qLine = "? 상세 (↑↓ 이동 · enter 확인 · ⌫/esc 뒤로)";
+  const expectedLines =
+    Math.max(1, Math.ceil(displayWidth(qLine) / 40)) +
+    Math.max(1, Math.ceil(displayWidth(longHeader) / 40)) +
+    1 +
+    1;
+  assert.ok(expectedLines > 4, `expected wrapped lines > 4, got ${expectedLines}`);
+  assert.ok(
+    wrapped.output.endsWith(`\x1b[${expectedLines}A\x1b[0J`),
+    `expected ${expectedLines}-line clear on BACK, got ${JSON.stringify(wrapped.output)}`,
+  );
+
+  // 3) done() clears header too and leaves only checkmark summary line
+  const confirmed = await runCase(40, [longHeader], [{ name: "return" }]);
+  assert.deepEqual(confirmed.result, [0]);
+  assert.ok(confirmed.output.includes(`\x1b[${expectedLines}A\x1b[0J`));
+  assert.equal(stripAnsi(confirmed.output.split("\x1b[0J").at(-1)).trim(), "✔ 상세 a");
+});
+
+test("collectInstalledDetail aggregates state priority, badges, hints, missing_dir, and missingSpots", (t) => {
+  const tmp = makeTmpDir("skills-detail-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const repo = path.join(tmp, "repo");
+  const oldRepo = path.join(tmp, "old-repo");
+  const cwd = path.join(tmp, "project");
+  const home = path.join(tmp, "home");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const sMorning = writeSkill(repo, "morning-routine", "v1");
+  const sMissing = writeSkill(repo, "gone-local", "v1");
+  const sOutdated = writeSkill(repo, "upd-me", "v2");
+  const oldOutdated = writeSkill(oldRepo, "upd-me", "v1");
+  const sMod = writeSkill(repo, "mod-me", "v2");
+  const oldMod = writeSkill(oldRepo, "mod-me", "v1");
+
+  // morning-routine: installed only in ~/.agents/skills -> 3 missingSpots (claude, pi, antigravity)
+  const mDest = path.join(home, ".agents/skills", "morning-routine");
+  fs.cpSync(sMorning, mDest, { recursive: true });
+  registerCopy(home, "morning-routine", mDest, hashDir(sMorning));
+
+  // upd-me: outdated in claude
+  const uClaude = path.join(home, ".claude/skills", "upd-me");
+  fs.cpSync(oldOutdated, uClaude, { recursive: true });
+  registerCopy(home, "upd-me", uClaude, hashDir(oldOutdated));
+
+  // mod-me: modified in claude + outdated in agents -> modified wins
+  const modClaude = path.join(home, ".claude/skills", "mod-me");
+  const modAgents = path.join(home, ".agents/skills", "mod-me");
+  fs.cpSync(oldMod, modClaude, { recursive: true });
+  fs.cpSync(oldMod, modAgents, { recursive: true });
+  registerCopy(home, "mod-me", modClaude, hashDir(oldMod));
+  registerCopy(home, "mod-me", modAgents, hashDir(oldMod));
+  fs.writeFileSync(path.join(modClaude, "SKILL.md"), "local-edit");
+
+  // Add non-existent registry entries AFTER all registerCopy() calls (saveRegistry prunes missing dirs)
+  const regJson = JSON.parse(fs.readFileSync(path.join(home, ".ms-skills-source.json"), "utf8"));
+  regJson.skills.push(
+    {
+      name: "gone-local",
+      dir: "~/.claude/skills/gone-local",
+      hash: hashDir(sMissing),
+      source: "preinpost/skills",
+      sourceUrl: "git@github.com:preinpost/skills.git",
+      installedAt: "2026-12-20T00:00:00.000Z",
+      updatedAt: "2026-12-21T00:00:00.000Z",
+    },
+    {
+      name: "upd-me",
+      dir: "~/.pi/agent/skills/upd-me",
+      hash: hashDir(oldOutdated),
+      source: "preinpost/skills",
+      sourceUrl: "git@github.com:preinpost/skills.git",
+      installedAt: "2026-12-20T00:00:00.000Z",
+      updatedAt: "2026-12-22T00:00:00.000Z",
+    },
+  );
+  fs.writeFileSync(path.join(home, ".ms-skills-source.json"), JSON.stringify(regJson, null, 2) + "\n");
+
+  const available = listSkills([{ root: repo, private: false }]);
+  const opts = { skills: [], agents: ["claude", "agents"], global: false, explicitAgents: false, force: false, private: false };
+
+  const details = withEnv(cwd, home, () => collectInstalledDetail(opts, available));
+  assert.deepEqual(
+    details.map((d) => d.name),
+    ["gone-local", "mod-me", "morning-routine", "upd-me"],
+  );
+
+  const byName = new Map(details.map((d) => [d.name, d]));
+  assert.equal(byName.get("morning-routine").state, "latest");
+  assert.equal(byName.get("morning-routine").badge, formatSkillBadge("latest"));
+  assert.deepEqual(
+    byName.get("morning-routine").missingSpots.map((s) => s.agent),
+    ["claude", "pi", "antigravity"],
+  );
+  assert.match(byName.get("morning-routine").hint, /^agents · \d{4}-\d{2}-\d{2}$/);
+
+  assert.equal(byName.get("gone-local").state, "missing_dir");
+  assert.equal(byName.get("gone-local").badge, "\x1b[33m? 폴더 없음\x1b[0m");
+  assert.equal(byName.get("gone-local").hint, "claude · 2026-12-21");
+  assert.deepEqual(
+    byName.get("gone-local").missingSpots.map((s) => s.agent),
+    ["agents", "pi", "antigravity"],
+  );
+
+  assert.equal(byName.get("upd-me").state, "outdated");
+  assert.equal(byName.get("upd-me").badge, formatSkillBadge("outdated"));
+  assert.match(byName.get("upd-me").hint, /^claude, pi · \d{4}-\d{2}-\d{2}$/);
+
+  assert.equal(byName.get("mod-me").state, "modified");
+  assert.equal(byName.get("mod-me").badge, formatSkillBadge("modified"));
+  assert.match(byName.get("mod-me").hint, /^claude, agents · \d{4}-\d{2}-\d{2}$/);
+});
+
+test("runInteractive list supports detail shortcuts: install_more, update, sync, remove, reinstall, and empty exit", async (t) => {
+  const tmp = makeTmpDir("skills-tui-list-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const { bare, work } = createBareRepoWithSkills(tmp, {
+    "a-latest": "v1",
+    "b-outdated": "v2",
+    "c-modified": "v1",
+    "d-missing": "v1",
+  });
+  const oldRepo = path.join(tmp, "old-repo");
+  const cwd = path.join(tmp, "project");
+  const home = path.join(tmp, "home");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const mod = loadInstallWithEnv({ SKILLS_PUBLIC_REPO: bare, SKILLS_PRIVATE_REPO: path.join(tmp, "private-none.git") });
+  const available = mod.listSkills([{ root: work, private: false }]);
+  const opts = { skills: [], agents: ["claude", "agents"], global: false, explicitAgents: false, force: false, private: false };
+
+  await withEnvAsync(
+    cwd,
+    home,
+    {
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    },
+    async () => {
+      // 0) Empty initial list returns { action: "list", done: true } without looping back to main hub
+      const emptyRes = await withFakeTTY(() => mod.runInteractive({ ...opts }, available, { privateChecked: true }), {
+        steps: [{ name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }],
+      });
+      assert.deepEqual(emptyRes.result, { action: "list", done: true });
+      assert.match(emptyRes.logs, /설치된 스킬이 없습니다/);
+
+      // Populate fixtures for a-latest, b-outdated, c-modified, d-missing
+      const aAgents = path.join(home, ".agents/skills", "a-latest");
+      fs.cpSync(path.join(work, "a-latest"), aAgents, { recursive: true });
+      registerCopy(home, "a-latest", aAgents, hashDir(aAgents));
+
+      const oldB = writeSkill(oldRepo, "b-outdated", "v1");
+      const bClaude = path.join(home, ".claude/skills", "b-outdated");
+      fs.cpSync(oldB, bClaude, { recursive: true });
+      registerCopy(home, "b-outdated", bClaude, hashDir(oldB));
+
+      const cClaude = path.join(home, ".claude/skills", "c-modified");
+      fs.cpSync(path.join(work, "c-modified"), cClaude, { recursive: true });
+      registerCopy(home, "c-modified", cClaude, hashDir(cClaude));
+      fs.writeFileSync(path.join(cClaude, "SKILL.md"), "v2-local");
+
+      const dClaude = path.join(home, ".claude/skills", "d-missing");
+      const headBefore = runGit(bare, ["rev-parse", "HEAD"]);
+
+      // 1) a-latest -> install_more (default all 3 missing checked) -> refreshes list with all 4 agents
+      const installMoreRes = await withFakeTTY(() => mod.runInteractive({ ...opts }, available, { privateChecked: true }), {
+        steps: [
+          { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // 목록
+          { name: "return" }, // a-latest 상세 (index 0)
+          { name: "return" }, // 다른 하네스에도 설치 (index 0)
+          { name: "return" }, // 기본 전체 선택 확인
+          { name: "backspace" }, // 목록 -> 메인
+          { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
+        ],
+      });
+      assert.equal(fs.existsSync(path.join(home, ".claude/skills", "a-latest")), true);
+      assert.equal(fs.existsSync(path.join(home, ".pi/agent/skills", "a-latest")), true);
+      assert.equal(fs.existsSync(path.join(home, ".gemini/config/skills", "a-latest")), true);
+      const refreshedListA = installMoreRes.frames.filter((f) => stripAnsi(f).includes("? 설치된 스킬 목록")).at(-1);
+      assert.match(stripAnsi(refreshedListA), /a-latest\s+● 최신\s+claude, agents, pi, antigravity/);
+
+      // 2) b-outdated -> update -> refreshes list to 최신
+      const updRes = await withFakeTTY(() => mod.runInteractive({ ...opts }, available, { privateChecked: true }), {
+        steps: [
+          { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // 목록
+          { name: "down" }, { name: "return" }, // b-outdated 상세 (index 1)
+          { name: "return" }, // 업데이트 (index 0)
+          { name: "backspace" }, // 목록 -> 메인
+          { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
+        ],
+      });
+      assert.equal(fs.readFileSync(path.join(bClaude, "SKILL.md"), "utf8"), "v2");
+      const refreshedListB = updRes.frames.filter((f) => stripAnsi(f).includes("? 설치된 스킬 목록")).at(-1);
+      assert.match(stripAnsi(refreshedListB), /b-outdated\s+● 최신/);
+
+      // 3) c-modified -> sync -> Esc on commit msg (returns to detail, no push) -> re-enter sync & push -> refreshed list shows 최신
+      const syncRes = await withFakeTTY(() => mod.runInteractive({ ...opts }, available, { privateChecked: true }), {
+        steps: [
+          { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // 목록
+          { name: "down" }, { name: "down" }, { name: "return" }, // c-modified 상세 (index 2)
+          { name: "return" }, // 동기화 (index 0)
+          { name: "escape" }, // 커밋 메시지에서 Esc -> 상세 복귀
+          { name: "return" }, // 동기화 다시 선택
+          "list-sync: c-modified", // 커밋 메시지 입력 후 Enter
+          { name: "backspace" }, // 목록 -> 메인
+          { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
+        ],
+      });
+      assert.notEqual(runGit(bare, ["rev-parse", "HEAD"]), headBefore);
+      assert.equal(runGit(bare, ["log", "-1", "--format=%s"]), "list-sync: c-modified");
+      const cDetailCount = syncRes.frames.filter((f) => stripAnsi(f).includes("? c-modified")).length;
+      assert.ok(cDetailCount >= 2, "expected Esc from commit msg to return to c-modified detail");
+      const refreshedListC = syncRes.frames.filter((f) => stripAnsi(f).includes("? 설치된 스킬 목록")).at(-1);
+      assert.match(stripAnsi(refreshedListC), /c-modified\s+● 최신/);
+
+      // 4) d-missing -> reinstall -> folder restored & refreshed list shows 최신
+      const regFile = path.join(home, ".ms-skills-source.json");
+      const regData = JSON.parse(fs.readFileSync(regFile, "utf8"));
+      regData.skills.push({
+        name: "d-missing",
+        dir: "~/.claude/skills/d-missing",
+        hash: hashDir(path.join(work, "d-missing")),
+        source: "preinpost/skills",
+        sourceUrl: "git@github.com:preinpost/skills.git",
+        installedAt: "2026-12-20T00:00:00.000Z",
+        updatedAt: "2026-12-20T00:00:00.000Z",
+      });
+      fs.writeFileSync(regFile, JSON.stringify(regData, null, 2) + "\n");
+      const reinstallRes = await withFakeTTY(() => mod.runInteractive({ ...opts }, available, { privateChecked: true }), {
+        steps: [
+          { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // 목록
+          { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // d-missing 상세 (index 3)
+          { name: "down" }, { name: "return" }, // 다시 설치 (install_more 다음)
+          { name: "backspace" }, // 목록 -> 메인
+          { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
+        ],
+      });
+      assert.equal(fs.existsSync(dClaude), true);
+      assert.equal(fs.readFileSync(path.join(dClaude, "SKILL.md"), "utf8"), "v1");
+      const refreshedListD = reinstallRes.frames.filter((f) => stripAnsi(f).includes("? 설치된 스킬 목록")).at(-1);
+      assert.match(stripAnsi(refreshedListD), /d-missing\s+● 최신/);
+
+      // 5) a-latest (4 copies) -> remove -> Backspace in 삭제할 사본 (keeps files!) -> re-enter remove & delete 1 copy -> refreshed list updates
+      const remBackRes = await withFakeTTY(() => mod.runInteractive({ ...opts }, available, { privateChecked: true }), {
+        steps: [
+          { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // 목록
+          { name: "return" }, // a-latest 상세 (index 0)
+          { name: "return" }, // 삭제 (모두 설치돼 있어 index 0)
+          { name: "backspace" }, // 삭제할 사본에서 Backspace -> 상세 복귀 (파일 유지)
+          { name: "return" }, // 삭제 다시 선택
+          { name: "space" }, { name: "return" }, // 첫 사본(.claude/skills)만 삭제
+          { name: "backspace" }, // 목록 -> 메인
+          { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
+        ],
+      });
+      assert.equal(fs.existsSync(path.join(home, ".claude/skills", "a-latest")), false);
+      assert.equal(fs.existsSync(path.join(home, ".agents/skills", "a-latest")), true);
+      const aDetailCount = remBackRes.frames.filter((f) => stripAnsi(f).includes("? a-latest")).length;
+      assert.ok(aDetailCount >= 2, "expected Backspace in 삭제할 사본 to return to a-latest detail");
+      const refreshedListRem = remBackRes.frames.filter((f) => stripAnsi(f).includes("? 설치된 스킬 목록")).at(-1);
+      assert.match(stripAnsi(refreshedListRem), /a-latest\s+● 최신\s+agents, pi, antigravity/);
+    },
+  );
+});
+
+test("runInteractive list returns to main hub when deleting the last installed skill", async (t) => {
+  const tmp = makeTmpDir("skills-tui-list-last-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const repo = path.join(tmp, "repo");
+  const cwd = path.join(tmp, "project");
+  const home = path.join(tmp, "home");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const sOnly = writeSkill(repo, "only-skill", "v1");
+  const dest = path.join(home, ".claude/skills", "only-skill");
+  fs.cpSync(sOnly, dest, { recursive: true });
+  registerCopy(home, "only-skill", dest, hashDir(sOnly));
+
+  const available = listSkills([{ root: repo, private: false }]);
+  const opts = { skills: [], agents: ["claude", "agents"], global: false, explicitAgents: false, force: false, private: false };
+
+  await withEnvAsync(cwd, home, {}, async () => {
+    const res = await withFakeTTY(() => runInteractive({ ...opts }, available, { privateChecked: true }), {
+      steps: [
+        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // 목록
+        { name: "return" }, // only-skill 상세
+        { name: "down" }, { name: "return" }, // 삭제 (index 1, after 다른 하네스에도 설치)
+        // 유일 사본이라 즉시 삭제 -> 0개가 되어 메인 허브 복귀 -> 다시 목록 선택하면 empty 종료
+        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" },
+      ],
+    });
+    assert.equal(fs.existsSync(dest), false);
+    assert.deepEqual(res.result, { action: "list", done: true });
+    const mainConfirmCount = res.frames.filter((f) => stripAnsi(f).includes("✔ 무엇을 할까요? 목록")).length;
+    assert.equal(mainConfirmCount, 2, "expected deleting last skill to return to main hub");
+    assert.match(res.logs, /설치된 스킬이 없습니다/);
+  });
+});
+
+test("wrappedLineCount accounts for 2-cell CJK straddling terminal right edge and select uses it", async () => {
+  assert.equal(wrappedLineCount("a".repeat(50), 50), 1);
+  assert.equal(wrappedLineCount("가".repeat(25), 50), 1);
+  assert.equal(wrappedLineCount("  \x1b[2m" + "a".repeat(48) + "\x1b[0m", 50), 1);
+  assert.equal(wrappedLineCount("a".repeat(49) + "가", 50), 2);
+  assert.equal(wrappedLineCount("a".repeat(49) + "가" + "b".repeat(49), 50), 3);
+
+  const origStdout = process.stdout;
+  const origStdin = process.stdin;
+  const chunks = [];
+  const fakeOut = new EventEmitter();
+  fakeOut.isTTY = true;
+  fakeOut.columns = 50;
+  fakeOut.write = (chunk) => {
+    chunks.push(String(chunk));
+    return true;
+  };
+  const fakeIn = new EventEmitter();
+  fakeIn.isTTY = true;
+  fakeIn.setRawMode = () => {};
+  fakeIn.resume = () => {};
+  fakeIn.pause = () => {};
+  fakeIn.setEncoding = () => {};
+  fakeIn.read = () => null;
+  Object.defineProperty(process, "stdout", { value: fakeOut, configurable: true });
+  Object.defineProperty(process, "stdin", { value: fakeIn, configurable: true });
+  try {
+    const straddleHeader = "a".repeat(49) + "가" + "b".repeat(49);
+    const p = select("상세", [{ label: "항목1" }, { label: "항목2" }], { allowBack: true, header: [straddleHeader] });
+    await new Promise((r) => setImmediate(r));
+    fakeIn.emit("keypress", "", { name: "down" });
+    await new Promise((r) => setImmediate(r));
+    fakeIn.emit("keypress", "", { name: "backspace" });
+    assert.equal(await p, BACK);
+    const output = chunks.join("");
+    const qLine = "? 상세 (↑↓ 이동 · enter 확인 · ⌫/esc 뒤로)";
+    const expectedLines = wrappedLineCount(qLine, 50) + wrappedLineCount(straddleHeader, 50) + 1 + 1;
+    assert.equal(wrappedLineCount(straddleHeader, 50), 3);
+    assert.ok(output.endsWith(`\x1b[${expectedLines}A\x1b[0J`), `expected ${expectedLines}-line clear, got ${JSON.stringify(output)}`);
+  } finally {
+    Object.defineProperty(process, "stdout", { value: origStdout, configurable: true });
+    Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
+  }
+});
+
+test("list sync updates available snapshot so install_more installs latest and main hub shows 최신", async (t) => {
+  const tmp = makeTmpDir("skills-tui-sync-snap-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const { bare, work } = createBareRepoWithSkills(tmp, { "my-skill": "v1" });
+  const cwd = path.join(tmp, "project");
+  const home = path.join(tmp, "home");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const mod = loadInstallWithEnv({ SKILLS_PUBLIC_REPO: bare, SKILLS_PRIVATE_REPO: path.join(tmp, "private-none.git") });
+  const available = mod.listSkills([{ root: work, private: false }]);
+  const opts = { skills: [], agents: ["claude", "agents"], global: false, explicitAgents: false, force: false, private: false };
+
+  const claudeDest = path.join(home, ".claude/skills", "my-skill");
+  fs.cpSync(path.join(work, "my-skill"), claudeDest, { recursive: true });
+  registerCopy(home, "my-skill", claudeDest, hashDir(claudeDest));
+  fs.writeFileSync(path.join(claudeDest, "SKILL.md"), "v2-synced");
+
+  await withEnvAsync(
+    cwd,
+    home,
+    {
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    },
+    async () => {
+      const res = await withFakeTTY(() => mod.runInteractive({ ...opts }, available, { privateChecked: true }), {
+        steps: [
+          { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // 목록
+          { name: "return" }, // my-skill
+          { name: "return" }, // 동기화
+          "sync v2",
+          { name: "return" }, // my-skill 다시 선택
+          { name: "return" }, // 다른 하네스에도 설치
+          { name: "return" }, // 기본 전체 선택 확인
+          { name: "backspace" }, // 목록 -> 메인 허브
+          { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
+        ],
+      });
+      assert.equal(fs.readFileSync(path.join(home, ".agents/skills", "my-skill", "SKILL.md"), "utf8"), "v2-synced");
+      assert.equal(fs.readFileSync(path.join(home, ".pi/agent/skills", "my-skill", "SKILL.md"), "utf8"), "v2-synced");
+      assert.equal(fs.readFileSync(path.join(home, ".gemini/config/skills", "my-skill", "SKILL.md"), "utf8"), "v2-synced");
+      assert.equal(hashDir(available.get("my-skill").dir), hashDir(claudeDest));
+
+      const mainMenus = res.frames.filter((f) => stripAnsi(f).includes("? 무엇을 할까요?"));
+      const lastMainPlain = stripAnsi(mainMenus.at(-1));
+      assert.match(lastMainPlain, /업데이트\s+최신/);
+      assert.doesNotMatch(lastMainPlain, /업데이트\s+↑ 1개/);
+    },
+  );
+});
+
+test("mixed-state skill (outdated + modified) keeps outdated state when sync is blocked by remote conflict", async (t) => {
+  const tmp = makeTmpDir("skills-tui-mixed-conflict-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const { bare, work } = createBareRepoWithSkills(tmp, { "mix-skill": "v1" });
+  const staleRoot = path.join(tmp, "stale-root");
+  fs.cpSync(path.join(work, "mix-skill"), path.join(staleRoot, "mix-skill"), { recursive: true });
+
+  const cwd = path.join(tmp, "project");
+  const home = path.join(tmp, "home");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const claudeDest = path.join(home, ".claude/skills", "mix-skill");
+  const agentsDest = path.join(home, ".agents/skills", "mix-skill");
+  fs.cpSync(path.join(work, "mix-skill"), claudeDest, { recursive: true });
+  fs.cpSync(path.join(work, "mix-skill"), agentsDest, { recursive: true });
+  const v1Hash = hashDir(claudeDest);
+  registerCopy(home, "mix-skill", claudeDest, v1Hash);
+  registerCopy(home, "mix-skill", agentsDest, v1Hash);
+
+  // Advance remote to v2-remote
+  fs.writeFileSync(path.join(work, "mix-skill", "SKILL.md"), "v2-remote");
+  runGit(work, ["add", "-A"]);
+  runGit(work, ["commit", "-q", "-m", "remote v2"]);
+  runGit(work, ["push", "-q", "origin", "main"]);
+  const headBefore = runGit(bare, ["rev-parse", "HEAD"]);
+
+  // Local edit in claude only; agents stays v1 (outdated against remote v2)
+  fs.writeFileSync(path.join(claudeDest, "SKILL.md"), "v2-local");
+
+  const mod = loadInstallWithEnv({ SKILLS_PUBLIC_REPO: bare, SKILLS_PRIVATE_REPO: path.join(tmp, "private-none.git") });
+  const freshAvailable = mod.listSkills([{ root: work, private: false }]);
+  const staleAvailable = mod.listSkills([{ root: staleRoot, private: false }]);
+  const opts = { skills: [], agents: ["claude", "agents"], global: false, explicitAgents: false, force: false, private: false };
+
+  await withEnvAsync(
+    cwd,
+    home,
+    {
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    },
+    async () => {
+      // 1) Stale available blocked during clone check must NOT mutate available
+      const staleBefore = hashDir(staleAvailable.get("mix-skill").dir);
+      const blocked = await withFakeTTY(() => mod.sync({ ...opts, skills: ["mix-skill"], force: false }, staleAvailable), {});
+      assert.match(blocked.logs, /원격 레포가 설치 이후 바뀜/);
+      assert.equal(runGit(bare, ["rev-parse", "HEAD"]), headBefore);
+      assert.equal(hashDir(staleAvailable.get("mix-skill").dir), staleBefore);
+
+      // 2) Fresh available (agents=outdated, claude=modified): cancel conflict in list keeps agents outdated
+      const res = await withFakeTTY(() => mod.runInteractive({ ...opts }, freshAvailable, { privateChecked: true }), {
+        steps: [
+          { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // 목록
+          { name: "return" }, // mix-skill
+          { name: "return" }, // 동기화
+          { name: "return" }, // 충돌 확인에서 취소
+          { name: "backspace" }, // 목록
+          { name: "backspace" }, // 메인
+          { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
+        ],
+      });
+      assert.equal(runGit(bare, ["rev-parse", "HEAD"]), headBefore);
+      assert.equal(runGit(bare, ["show", "HEAD:mix-skill/SKILL.md"]), "v2-remote");
+      const details = mod.collectInstalledDetail(opts, freshAvailable);
+      const agentsEntry = details[0].entries.find((e) => e.agent === "agents");
+      const claudeEntry = details[0].entries.find((e) => e.agent === "claude");
+      assert.equal(agentsEntry.state, "outdated");
+      assert.equal(claudeEntry.state, "modified");
+      const detailFrames = res.frames.filter((f) => stripAnsi(f).includes("? mix-skill"));
+      assert.match(stripAnsi(detailFrames.at(-1)), /\.agents\/skills\/mix-skill\s+\(업데이트 가능/);
+      assert.match(stripAnsi(detailFrames.at(-1)), /\.claude\/skills\/mix-skill\s+\(로컬 수정됨/);
+    },
+  );
+});
+
+test("runInteractive list force_update preserves local edit on cancel/Backspace and overwrites on confirm", async (t) => {
+  const tmp = makeTmpDir("skills-tui-list-force-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const repo = path.join(tmp, "repo");
+  const cwd = path.join(tmp, "project");
+  const home = path.join(tmp, "home");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const sMod = writeSkill(repo, "mod-skill", "v1-orig");
+  const dest = path.join(home, ".claude/skills", "mod-skill");
+  fs.cpSync(sMod, dest, { recursive: true });
+  registerCopy(home, "mod-skill", dest, hashDir(sMod));
+  fs.writeFileSync(path.join(dest, "SKILL.md"), "local-edit");
+
+  const available = listSkills([{ root: repo, private: false }]);
+  const opts = { skills: [], agents: ["claude", "agents"], global: false, explicitAgents: false, force: false, private: false };
+
+  await withEnvAsync(cwd, home, {}, async () => {
+    // 1) Backspace and Cancel keep local-edit untouched
+    const cancelRes = await withFakeTTY(() => runInteractive({ ...opts }, available, { privateChecked: true }), {
+      steps: [
+        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // 목록
+        { name: "return" }, // mod-skill 상세
+        { name: "down" }, { name: "return" }, // 로컬 수정 덮어쓰기
+        { name: "backspace" }, // 뒤로 -> 상세 복귀
+        { name: "down" }, { name: "return" }, // 로컬 수정 덮어쓰기 다시 선택
+        { name: "return" }, // 취소 (index 0) -> 상세 복귀
+        { name: "backspace" }, // 목록
+        { name: "backspace" }, // 메인
+        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
+      ],
+    });
+    assert.equal(fs.readFileSync(path.join(dest, "SKILL.md"), "utf8"), "local-edit");
+    const confirmFrames = cancelRes.frames.filter((f) => stripAnsi(f).includes("로컬 수정을 원본으로 덮어쓸까요?"));
+    assert.ok(confirmFrames.length >= 2);
+
+    // 2) Confirm overwrites with original and refreshes list to 최신
+    const confirmRes = await withFakeTTY(() => runInteractive({ ...opts }, available, { privateChecked: true }), {
+      steps: [
+        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, // 목록
+        { name: "return" }, // mod-skill 상세
+        { name: "down" }, { name: "return" }, // 로컬 수정 덮어쓰기
+        { name: "down" }, { name: "return" }, // 덮어쓰기 (--force)
+        { name: "backspace" }, // 목록 -> 메인
+        { name: "down" }, { name: "down" }, { name: "down" }, { name: "down" }, { name: "return" }, { name: "return" }, // exit via empty remove
+      ],
+    });
+    assert.equal(fs.readFileSync(path.join(dest, "SKILL.md"), "utf8"), "v1-orig");
+    const refreshedList = confirmRes.frames.filter((f) => stripAnsi(f).includes("? 설치된 스킬 목록")).at(-1);
+    assert.match(stripAnsi(refreshedList), /mod-skill\s+● 최신/);
+  });
 });

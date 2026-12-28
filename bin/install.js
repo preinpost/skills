@@ -472,48 +472,67 @@ function stripAnsi(str) {
   return String(str).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 }
 
+function charWidth(ch) {
+  const cp = ch.codePointAt(0);
+  if (
+    cp === 0x200d ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    (cp >= 0x0300 && cp <= 0x036f) ||
+    (cp >= 0x1ab0 && cp <= 0x1aff) ||
+    (cp >= 0x1dc0 && cp <= 0x1dff) ||
+    (cp >= 0x20d0 && cp <= 0x20ff) ||
+    (cp >= 0xfe20 && cp <= 0xfe2f)
+  ) {
+    return 0;
+  }
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x231a && cp <= 0x231b) ||
+    (cp >= 0x23e9 && cp <= 0x23f3) ||
+    (cp >= 0x23f8 && cp <= 0x23fa) ||
+    (cp >= 0x2e80 && cp <= 0x303e) ||
+    (cp >= 0x3041 && cp <= 0x33bf) ||
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x4e00 && cp <= 0x9fff) ||
+    (cp >= 0xa960 && cp <= 0xa97f) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe19) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff01 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1faff) ||
+    (cp >= 0x20000 && cp <= 0x3fffd)
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
 // 터미널 표시 폭 계산 (ANSI 코드 제거, 이모지·한글/CJK 전각 문자는 2칸, 결합/변이 선택자는 0칸)
 function displayWidth(str) {
-  const clean = stripAnsi(str);
   let width = 0;
-  for (const ch of clean) {
-    const cp = ch.codePointAt(0);
-    if (
-      cp === 0x200d ||
-      (cp >= 0xfe00 && cp <= 0xfe0f) ||
-      (cp >= 0x0300 && cp <= 0x036f) ||
-      (cp >= 0x1ab0 && cp <= 0x1aff) ||
-      (cp >= 0x1dc0 && cp <= 0x1dff) ||
-      (cp >= 0x20d0 && cp <= 0x20ff) ||
-      (cp >= 0xfe20 && cp <= 0xfe2f)
-    ) {
-      continue;
-    }
-    if (
-      (cp >= 0x1100 && cp <= 0x115f) ||
-      (cp >= 0x231a && cp <= 0x231b) ||
-      (cp >= 0x23e9 && cp <= 0x23f3) ||
-      (cp >= 0x23f8 && cp <= 0x23fa) ||
-      (cp >= 0x2e80 && cp <= 0x303e) ||
-      (cp >= 0x3041 && cp <= 0x33bf) ||
-      (cp >= 0x3400 && cp <= 0x4dbf) ||
-      (cp >= 0x4e00 && cp <= 0x9fff) ||
-      (cp >= 0xa960 && cp <= 0xa97f) ||
-      (cp >= 0xac00 && cp <= 0xd7a3) ||
-      (cp >= 0xf900 && cp <= 0xfaff) ||
-      (cp >= 0xfe10 && cp <= 0xfe19) ||
-      (cp >= 0xfe30 && cp <= 0xfe6f) ||
-      (cp >= 0xff01 && cp <= 0xff60) ||
-      (cp >= 0xffe0 && cp <= 0xffe6) ||
-      (cp >= 0x1f300 && cp <= 0x1faff) ||
-      (cp >= 0x20000 && cp <= 0x3fffd)
-    ) {
-      width += 2;
-    } else {
-      width += 1;
-    }
+  for (const ch of stripAnsi(str)) {
+    width += charWidth(ch);
   }
   return width;
+}
+
+function wrappedLineCount(str, cols) {
+  const width = Math.max(1, cols || 80);
+  let lines = 1;
+  let col = 0;
+  for (const ch of stripAnsi(str)) {
+    const w = charWidth(ch);
+    if (!w) continue;
+    if (col + w > width) {
+      lines += 1;
+      col = w;
+    } else {
+      col += w;
+    }
+  }
+  return lines;
 }
 
 function visibleWidth(str) {
@@ -566,7 +585,8 @@ const BACK = Symbol("BACK");
 // Minimal arrow-key picker. multi: space toggles, enter confirms. Resolves to selected indices.
 // pickCursor: multi에서 아무것도 체크하지 않고 enter를 누르면 커서가 있는 항목 하나를 고른다.
 // allowBack: true이면 Backspace/Esc로 BACK 심볼을 반환하며 현재 프롬프트 영역만 지운다.
-function select(question, items, { multi = false, checked = [], allowEmpty = false, pickCursor = false, allowBack = false, cursor = 0 } = {}) {
+// header: 질문 줄 아래, 선택지 목록 위에 표시할 추가 안내 줄 배열.
+function select(question, items, { multi = false, checked = [], allowEmpty = false, pickCursor = false, allowBack = false, cursor = 0, header = [] } = {}) {
   return new Promise((resolve) => {
     const out = process.stdout;
     const on = new Set(checked);
@@ -580,7 +600,7 @@ function select(question, items, { multi = false, checked = [], allowEmpty = fal
     const maxBadgeWidth = hasBadgeAndHint ? Math.max(0, ...items.map((it) => displayWidth(it.badge || ""))) : 0;
     const render = () => {
       if (lines) out.write(`\x1b[${lines}A\x1b[0J`);
-      const rows = [`\x1b[1m? ${question}\x1b[0m \x1b[2m(${hint})\x1b[0m`];
+      const rows = [`\x1b[1m? ${question}\x1b[0m \x1b[2m(${hint})\x1b[0m`, ...header];
       items.forEach((it, i) => {
         const pointer = i === cur ? "\x1b[36m❯\x1b[0m" : " ";
         const box = multi ? (on.has(i) ? "\x1b[36m◉\x1b[0m " : "◯ ") : "";
@@ -600,7 +620,10 @@ function select(question, items, { multi = false, checked = [], allowEmpty = fal
       });
       if (error) rows.push(`\x1b[31m${error}\x1b[0m`);
       out.write(rows.join("\n") + "\n");
-      lines = rows.length;
+      const cols = Math.max(1, out.columns || 80);
+      lines = out.isTTY
+        ? rows.reduce((sum, r) => sum + wrappedLineCount(r, cols), 0)
+        : rows.length;
     };
     const cleanup = () => {
       process.stdin.off("keypress", onKey);
@@ -820,6 +843,268 @@ function collectInstalledSummary(opts) {
       const modified = copies.some((e) => fs.existsSync(e.dir) && hashDir(e.dir) !== e.hash);
       return { name, isPrivate: isPrivate(name), copies, modified };
     });
+}
+
+// 인터랙티브 목록 화면용으로 설치된 스킬과 사본별 상태·미설치 하네스를 집계한다 (읽기 전용).
+function collectInstalledDetail(opts, available = null) {
+  const scopeList = scopes(opts);
+  const allAgents = Object.keys(TARGETS);
+  const agents = opts.explicitAgents ? opts.agents : allAgents;
+  const dirs = new Set(scopeList.flatMap(({ base, global }) => targetDirs(base, global, agents)));
+  const byName = new Map();
+  for (const { base, global } of scopeList) {
+    const registry = loadRegistry(base);
+    for (const entry of registry.skills.values()) {
+      if (!dirs.has(path.dirname(entry.dir)) || (opts.skills?.length && !opts.skills.includes(entry.name))) continue;
+      if (!byName.has(entry.name)) byName.set(entry.name, []);
+      byName.get(entry.name).push({ entry, base, global, registry });
+    }
+  }
+  const isPrivateOf = (name) => byName.get(name)[0].entry.source === PRIVATE_REPO;
+  const detailRank = { latest: 0, missing_dir: 1, outdated: 2, modified: 3 };
+  return [...byName.keys()]
+    .sort((a, b) => isPrivateOf(a) - isPrivateOf(b) || a.localeCompare(b))
+    .map((name) => {
+      const skill = available?.has(name) ? available.get(name) : null;
+      const srcHash = skill ? hashDir(skill.dir) : null;
+      const raw = byName.get(name).sort((a, b) => a.entry.dir.localeCompare(b.entry.dir));
+      const entries = raw.map(({ entry, base, global, registry }) => {
+        const dest = entry.dir;
+        const missingDir = !fs.existsSync(dest);
+        const curHash = missingDir ? null : hashDir(dest);
+        let state;
+        if (missingDir) state = "missing_dir";
+        else if (curHash !== entry.hash) state = "modified";
+        else if (skill && curHash !== srcHash) state = "outdated";
+        else state = "latest";
+        return {
+          dest,
+          entry,
+          agent: agentOf(dest),
+          base,
+          global,
+          updatedAt: entry.updatedAt,
+          missingDir,
+          curHash,
+          state,
+          registry,
+        };
+      });
+      const state = entries.reduce((worst, e) => (detailRank[e.state] > detailRank[worst] ? e.state : worst), "latest");
+      const badge = state === "missing_dir" ? "\x1b[33m? 폴더 없음\x1b[0m" : formatSkillBadge(state);
+      const installedAgents = allAgents.filter((a) => entries.some((e) => e.agent === a));
+      for (const e of entries) {
+        if (!installedAgents.includes(e.agent)) installedAgents.push(e.agent);
+      }
+      const latestDate = entries
+        .map((e) => (e.updatedAt || "").slice(0, 10))
+        .filter(Boolean)
+        .sort()
+        .at(-1);
+      const hint = latestDate ? `${installedAgents.join(", ")} · ${latestDate}` : installedAgents.join(", ");
+      const missingSpots = [];
+      if (skill) {
+        const knownDests = new Set(entries.map((e) => path.resolve(e.dest)));
+        const seenBases = new Map();
+        for (const e of entries) {
+          if (!seenBases.has(e.base)) seenBases.set(e.base, { base: e.base, global: e.global, registry: e.registry });
+        }
+        const seenDirs = new Set();
+        for (const { base, global, registry } of seenBases.values()) {
+          for (const dir of targetDirs(base, global, agents)) {
+            if (seenDirs.has(dir)) continue;
+            seenDirs.add(dir);
+            const target = path.join(dir, name);
+            if (!fs.existsSync(target) && !knownDests.has(path.resolve(target))) {
+              missingSpots.push({ dir, base, global, registry, agent: agentOf(target) });
+            }
+          }
+        }
+      }
+      return { name, isPrivate: isPrivateOf(name), skill, state, badge, hint, entries, missingSpots };
+    });
+}
+
+async function runListAction(opts, available) {
+  let listCursor = 0;
+  let firstLoad = true;
+  while (true) {
+    const details = collectInstalledDetail(opts, available);
+    if (!details.length) {
+      console.log("설치된 스킬이 없습니다.");
+      return firstLoad ? { action: "list", done: true } : BACK;
+    }
+    firstLoad = false;
+    listCursor = Math.min(listCursor, details.length - 1);
+    const picked = await select(
+      "설치된 스킬 목록",
+      details.map((d) => ({
+        label: (d.isPrivate ? "🔒 " : "") + d.name,
+        badge: d.badge,
+        hint: d.hint,
+      })),
+      { allowBack: true, cursor: listCursor },
+    );
+    if (picked === BACK) return BACK;
+    listCursor = picked[0];
+    const item = details[listCursor];
+    const header = item.entries.map((e) => {
+      const statusLabel =
+        e.state === "missing_dir"
+          ? "폴더 없음"
+          : e.state === "modified"
+            ? "\x1b[31m로컬 수정됨\x1b[0m"
+            : e.state === "outdated"
+              ? "\x1b[33m업데이트 가능\x1b[0m"
+              : e.entry.hash;
+      const statusColored = e.state === "modified" || e.state === "outdated" ? `${statusLabel}\x1b[2m` : statusLabel;
+      const date = (e.updatedAt || "").slice(0, 10);
+      return `  \x1b[2m${tilde(e.dest)}  (${statusColored}, ${date})\x1b[0m`;
+    });
+    const actions = [];
+    if (item.state === "outdated" && item.skill) {
+      actions.push({ id: "update", label: "업데이트", hint: "원본의 최신 내용 반영" });
+    }
+    if (item.state === "modified" && item.skill) {
+      actions.push(
+        { id: "sync", label: "동기화", hint: "로컬 수정 내용을 원본 레포에 커밋·푸시" },
+        { id: "force_update", label: "로컬 수정 덮어쓰기", hint: "원본 내용으로 되돌림 (--force)" },
+      );
+    }
+    if (item.missingSpots.length > 0 && item.skill) {
+      const missingAgents = [...new Set(item.missingSpots.map((s) => s.agent))].join(", ");
+      actions.push({ id: "install_more", label: "다른 하네스에도 설치", hint: `${missingAgents} (${item.missingSpots.length}곳)` });
+    }
+    if (item.entries.some((e) => e.missingDir) && item.skill) {
+      actions.push({ id: "reinstall", label: "다시 설치", hint: "사라진 폴더에 원본 다시 복사" });
+    }
+    actions.push(
+      { id: "remove", label: "삭제", hint: "설치된 사본 제거 (로컬만)" },
+      { id: "back", label: "목록으로 돌아가기" },
+    );
+
+    while (true) {
+      const chosen = await select((item.isPrivate ? "🔒 " : "") + item.name, actions, { allowBack: true, header });
+      if (chosen === BACK) break;
+      const act = actions[chosen[0]].id;
+      if (act === "back") break;
+
+      if (act === "update") {
+        update({ ...opts, skills: [item.name] }, available);
+        console.log();
+        break;
+      }
+
+      if (act === "force_update") {
+        const confirm = await select(
+          `${item.name}: 로컬 수정을 원본으로 덮어쓸까요?`,
+          [
+            { label: "취소", hint: "로컬 수정 유지" },
+            { label: "덮어쓰기 (--force)" },
+          ],
+          { allowBack: true },
+        );
+        if (confirm === BACK || confirm[0] !== 1) continue;
+        update({ ...opts, skills: [item.name], force: true }, available);
+        console.log();
+        break;
+      }
+
+      if (act === "sync") {
+        const plan = planSync({ ...opts, skills: [item.name], force: false }, available);
+        printSyncWarnings(plan);
+        let force = false;
+        if (plan.ready.length === 0 && plan.conflicted.length > 0) {
+          const confirm = await select(
+            "원본도 함께 바뀐 스킬입니다",
+            [
+              { label: "취소", hint: "로컬 변경 유지" },
+              { label: "로컬 내용으로 덮어쓰기 (--force)", hint: "원격 변경을 무시하고 올림" },
+            ],
+            { allowBack: true },
+          );
+          if (confirm === BACK || confirm[0] !== 1) continue;
+          force = true;
+        } else if (plan.ready.length === 0) {
+          continue;
+        }
+        const defaultMsg = `sync: ${item.name} (${os.hostname()})`;
+        const customMsg = await input("커밋 메시지", { defaultValue: "", hint: `Enter: ${defaultMsg}`, allowBack: true });
+        if (customMsg === BACK) continue;
+        await sync({ ...opts, skills: [item.name], message: customMsg || undefined, force }, available);
+        console.log();
+        break;
+      }
+
+      if (act === "install_more") {
+        const idx = await select(
+          "추가 설치할 위치",
+          item.missingSpots.map((s) => ({ label: s.agent, hint: tilde(s.dir) })),
+          { multi: true, checked: item.missingSpots.map((_, i) => i), allowEmpty: true, allowBack: true },
+        );
+        if (idx === BACK) continue;
+        if (!idx.length) {
+          console.log("선택한 위치가 없습니다.");
+          continue;
+        }
+        const touched = new Map();
+        const results = [];
+        for (const i of idx) {
+          const spot = item.missingSpots[i];
+          let registry = touched.get(spot.base);
+          if (!registry) {
+            registry = loadRegistry(spot.base);
+            touched.set(spot.base, registry);
+          }
+          fs.mkdirSync(spot.dir, { recursive: true });
+          results.push(installSkill(item.name, item.skill, path.join(spot.dir, item.name), { mode: "update", registry }));
+        }
+        for (const registry of touched.values()) saveRegistry(registry);
+        report(results, { verbose: true });
+        console.log();
+        break;
+      }
+
+      if (act === "reinstall") {
+        const touched = new Map();
+        const results = [];
+        for (const e of item.entries.filter((x) => x.missingDir)) {
+          let registry = touched.get(e.base);
+          if (!registry) {
+            registry = loadRegistry(e.base);
+            touched.set(e.base, registry);
+          }
+          fs.mkdirSync(path.dirname(e.dest), { recursive: true });
+          results.push(installSkill(item.name, item.skill, e.dest, { mode: "force", registry }));
+        }
+        for (const registry of touched.values()) saveRegistry(registry);
+        report(results, { verbose: true });
+        console.log();
+        break;
+      }
+
+      if (act === "remove") {
+        const hasModified = item.entries.some((e) => e.state === "modified");
+        let force = !!opts.force;
+        if (!force && hasModified) {
+          const confirm = await select(
+            "로컬 수정된 사본이 포함되어 있습니다",
+            [
+              { label: "로컬 수정본은 건너뛰기", hint: "수정 안 된 사본만 삭제" },
+              { label: "로컬 수정본도 강제 삭제 (--force)" },
+            ],
+            { allowBack: true, cursor: 0 },
+          );
+          if (confirm === BACK) continue;
+          force = confirm[0] === 1;
+        }
+        const remRes = await remove({ ...opts, skills: [item.name], force }, { allowBack: true });
+        if (remRes === BACK) continue;
+        console.log();
+        break;
+      }
+    }
+  }
 }
 
 async function prompt(opts, available, { skillStates, allowBack = false } = {}) {
@@ -1247,8 +1532,9 @@ async function runInteractive(opts, available, { privateChecked = false } = {}) 
       if (goBack) continue;
     }
 
-    listInstalled(opts, available);
-    return { action: "list", done: true };
+    const listRes = await runListAction(opts, available);
+    if (listRes === BACK) continue;
+    return listRes;
   }
 }
 
@@ -1503,6 +1789,7 @@ async function sync(opts, available) {
         const stamp = new Date().toISOString();
         putEntry(c.registry, name, c.dest, hash, pushed, c.entry?.installedAt || stamp, copied ? stamp : c.entry?.updatedAt);
       }
+      available.set(name, pushed);
     }
   }
   for (const registry of plan.registries) saveRegistry(registry);
@@ -1823,11 +2110,14 @@ module.exports = {
   STATES,
   stripAnsi,
   displayWidth,
+  wrappedLineCount,
   visibleWidth,
   formatSkillBadge,
   inspectSkillStates,
   inspectInteractiveSummary,
   collectUpdateSummary,
+  collectInstalledDetail,
+  runListAction,
   select,
   input,
   repoUrls,
