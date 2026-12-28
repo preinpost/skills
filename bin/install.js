@@ -561,16 +561,19 @@ function inspectSkillStates(opts, available) {
   return states;
 }
 
+const BACK = Symbol("BACK");
+
 // Minimal arrow-key picker. multi: space toggles, enter confirms. Resolves to selected indices.
 // pickCursor: multi에서 아무것도 체크하지 않고 enter를 누르면 커서가 있는 항목 하나를 고른다.
-function select(question, items, { multi = false, checked = [], allowEmpty = false, pickCursor = false } = {}) {
+// allowBack: true이면 Backspace/Esc로 BACK 심볼을 반환하며 현재 프롬프트 영역만 지운다.
+function select(question, items, { multi = false, checked = [], allowEmpty = false, pickCursor = false, allowBack = false, cursor = 0 } = {}) {
   return new Promise((resolve) => {
     const out = process.stdout;
     const on = new Set(checked);
-    let cur = 0;
+    let cur = Number.isInteger(cursor) ? Math.max(0, Math.min(cursor, Math.max(0, items.length - 1))) : 0;
     let lines = 0;
     let error = "";
-    const hint = multi ? "↑↓ 이동 · space 선택 · a 전체 · enter 확인" : "↑↓ 이동 · enter 확인";
+    const hint = (multi ? "↑↓ 이동 · space 선택 · a 전체 · enter 확인" : "↑↓ 이동 · enter 확인") + (allowBack ? " · ⌫/esc 뒤로" : "");
     const hasBadge = items.some((it) => it.badge);
     const maxLabelWidth = hasBadge ? Math.max(0, ...items.map((it) => displayWidth(it.label))) : 0;
     const hasBadgeAndHint = hasBadge && items.some((it) => it.hint);
@@ -599,22 +602,32 @@ function select(question, items, { multi = false, checked = [], allowEmpty = fal
       out.write(rows.join("\n") + "\n");
       lines = rows.length;
     };
-    const done = (result) => {
+    const cleanup = () => {
       process.stdin.off("keypress", onKey);
       process.stdin.setRawMode(false);
       process.stdin.pause();
+    };
+    const done = (result) => {
+      cleanup();
       out.write(`\x1b[${lines}A\x1b[0J`);
       const shown = result.map((i) => items[i].label).join(", ") || "없음";
       out.write(`\x1b[32m✔\x1b[0m \x1b[1m${question}\x1b[0m \x1b[36m${shown}\x1b[0m\n`);
       resolve(result);
     };
+    const back = () => {
+      cleanup();
+      if (lines) out.write(`\x1b[${lines}A\x1b[0J`);
+      resolve(BACK);
+    };
     const onKey = (_, key = {}) => {
       error = "";
       if (key.ctrl && key.name === "c") {
+        process.stdin.off("keypress", onKey);
         process.stdin.setRawMode(false);
         out.write("\n");
         process.exit(130);
       }
+      if (allowBack && (key.name === "backspace" || key.name === "escape")) return back();
       if (key.name === "up" || key.name === "k") cur = (cur - 1 + items.length) % items.length;
       else if (key.name === "down" || key.name === "j") cur = (cur + 1) % items.length;
       else if (multi && key.name === "space") on.has(cur) ? on.delete(cur) : on.add(cur);
@@ -637,10 +650,11 @@ function select(question, items, { multi = false, checked = [], allowEmpty = fal
   });
 }
 
-function input(question, { defaultValue = "", hint = "" } = {}) {
+function input(question, { defaultValue = "", hint = "", allowBack = false } = {}) {
   return new Promise((resolve) => {
     const out = process.stdout;
-    const suffix = hint || (defaultValue ? `Enter: ${defaultValue}` : "");
+    const baseSuffix = hint || (defaultValue ? `Enter: ${defaultValue}` : "");
+    const suffix = allowBack ? (baseSuffix ? `${baseSuffix} · esc 뒤로` : "esc 뒤로") : baseSuffix;
     const promptText = `\x1b[1m? ${question}\x1b[0m${suffix ? ` \x1b[2m(${suffix})\x1b[0m` : ""} `;
     const rl = readline.createInterface({
       input: process.stdin,
@@ -648,7 +662,23 @@ function input(question, { defaultValue = "", hint = "" } = {}) {
       terminal: !!process.stdin.isTTY,
     });
     let finished = false;
+    const onKeypress = (_, key = {}) => {
+      if (!allowBack || key?.name !== "escape") return;
+      if (finished) return;
+      finished = true;
+      const rawLine = rl.line || "";
+      const rows =
+        typeof rl.getCursorPos === "function"
+          ? rl.getCursorPos().rows
+          : Math.max(0, Math.ceil(displayWidth(promptText + rawLine) / Math.max(1, out.columns || 80)) - 1);
+      cleanup();
+      if (out.isTTY) {
+        out.write(rows > 0 ? `\r\x1b[${rows}A\x1b[0J` : "\r\x1b[0J");
+      }
+      resolve(BACK);
+    };
     const cleanup = () => {
+      if (allowBack) process.stdin.off("keypress", onKeypress);
       rl.off("SIGINT", onSigint);
       rl.off("close", onClose);
       rl.close();
@@ -685,6 +715,7 @@ function input(question, { defaultValue = "", hint = "" } = {}) {
       writeSummary(rawLine, shown);
       resolve(defaultValue);
     };
+    if (allowBack) process.stdin.on("keypress", onKeypress);
     rl.on("SIGINT", onSigint);
     rl.on("close", onClose);
     rl.question(promptText, (answer) => {
@@ -791,238 +822,434 @@ function collectInstalledSummary(opts) {
     });
 }
 
-async function prompt(opts, available, { skillStates } = {}) {
+async function prompt(opts, available, { skillStates, allowBack = false } = {}) {
   // Public and private skills are picked in separate steps; either step may be left empty.
   const states = skillStates || inspectSkillStates(opts, available);
-  opts.skills = [];
-  for (const priv of [false, true]) {
-    const names = [...available].filter(([, s]) => s.private === priv).map(([n]) => n);
-    if (!names.length) continue;
-    const idx = await select(
-      priv ? "설치할 비공개 스킬" : "설치할 공개 스킬",
-      names.map((n) => ({
-        label: label(n, available.get(n)),
-        badge: formatSkillBadge(states.get(n) || "missing"),
-      })),
-      { multi: true, allowEmpty: true },
-    );
-    opts.skills.push(...idx.map((i) => names[i]));
-  }
-  if (!opts.skills.length) {
-    console.log("선택한 스킬이 없습니다.");
-    process.exit(0);
-  }
-
-  const [scope] = await select("설치 범위", [
-    { label: "프로젝트", hint: process.cwd() },
-    { label: "전역", hint: os.homedir() },
-  ]);
-  opts.global = scope === 1;
-
-  const base = opts.global ? "~" : ".";
+  const savedOpts = { skills: opts.skills, global: opts.global, agents: opts.agents, mode: opts.mode };
+  const restoreOpts = () => {
+    opts.skills = savedOpts.skills;
+    opts.global = savedOpts.global;
+    opts.agents = savedOpts.agents;
+    opts.mode = savedOpts.mode;
+  };
+  const skillSteps = [false, true]
+    .map((priv) => ({
+      priv,
+      names: [...available].filter(([, s]) => s.private === priv).map(([n]) => n),
+    }))
+    .filter((g) => g.names.length > 0);
+  const skillChecked = skillSteps.map(() => []);
   const agents = Object.keys(TARGETS);
-  const agentIdx = await select(
-    "설치 위치",
-    agents.map((n) => ({ label: n, hint: `${base}/${targetRel(n, opts.global)}` })),
-    { multi: true },
-  );
-  opts.agents = agentIdx.map((i) => agents[i]);
+  let scopeIdx = 0;
+  let agentChecked = [];
+  let existsIdx = 0;
 
-  const exists = targetDirs(opts.global ? os.homedir() : process.cwd(), opts.global, opts.agents).some((dir) =>
-    opts.skills.some((s) => fs.existsSync(path.join(dir, s))),
-  );
-  if (exists) {
-    const [ow] = await select("이미 설치된 스킬이 있습니다", [
-      { label: "바뀐 것만 업데이트", hint: "hash 비교, 로컬 수정은 보호" },
-      { label: "덮어쓰기" },
-      { label: "건너뛰기" },
-    ]);
-    opts.mode = ["update", "force", "skip"][ow];
+  opts.skills = [];
+  let step = 0;
+  while (true) {
+    if (step < skillSteps.length) {
+      const { priv, names } = skillSteps[step];
+      const idx = await select(
+        priv ? "설치할 비공개 스킬" : "설치할 공개 스킬",
+        names.map((n) => ({
+          label: label(n, available.get(n)),
+          badge: formatSkillBadge(states.get(n) || "missing"),
+        })),
+        { multi: true, checked: skillChecked[step], allowEmpty: true, allowBack },
+      );
+      if (idx === BACK) {
+        if (step === 0) {
+          restoreOpts();
+          return BACK;
+        }
+        step--;
+        continue;
+      }
+      skillChecked[step] = idx;
+      if (step === skillSteps.length - 1) {
+        const picked = skillSteps.flatMap((g, i) => skillChecked[i].map((j) => g.names[j]));
+        if (!picked.length) {
+          console.log("선택한 스킬이 없습니다.");
+          if (allowBack) {
+            restoreOpts();
+            return { empty: true };
+          }
+          process.exit(0);
+        }
+        opts.skills = picked;
+      }
+      step++;
+      continue;
+    }
+
+    if (step === skillSteps.length) {
+      if (!skillSteps.length) {
+        console.log("선택한 스킬이 없습니다.");
+        if (allowBack) {
+          restoreOpts();
+          return { empty: true };
+        }
+        process.exit(0);
+      }
+      const scope = await select(
+        "설치 범위",
+        [
+          { label: "프로젝트", hint: process.cwd() },
+          { label: "전역", hint: os.homedir() },
+        ],
+        { allowBack, cursor: scopeIdx },
+      );
+      if (scope === BACK) {
+        step = skillSteps.length - 1;
+        continue;
+      }
+      scopeIdx = scope[0];
+      opts.global = scopeIdx === 1;
+      step++;
+      continue;
+    }
+
+    if (step === skillSteps.length + 1) {
+      const base = opts.global ? "~" : ".";
+      const idx = await select(
+        "설치 위치",
+        agents.map((n) => ({ label: n, hint: `${base}/${targetRel(n, opts.global)}` })),
+        { multi: true, checked: agentChecked, allowBack },
+      );
+      if (idx === BACK) {
+        step--;
+        continue;
+      }
+      agentChecked = idx;
+      opts.agents = agentChecked.map((i) => agents[i]);
+      const exists = targetDirs(opts.global ? os.homedir() : process.cwd(), opts.global, opts.agents).some((dir) =>
+        opts.skills.some((s) => fs.existsSync(path.join(dir, s))),
+      );
+      if (!exists) {
+        opts.mode = savedOpts.mode;
+        console.log();
+        return { empty: false };
+      }
+      step++;
+      continue;
+    }
+
+    const ow = await select(
+      "이미 설치된 스킬이 있습니다",
+      [
+        { label: "바뀐 것만 업데이트", hint: "hash 비교, 로컬 수정은 보호" },
+        { label: "덮어쓰기" },
+        { label: "건너뛰기" },
+      ],
+      { allowBack, cursor: existsIdx },
+    );
+    if (ow === BACK) {
+      step--;
+      continue;
+    }
+    existsIdx = ow[0];
+    opts.mode = ["update", "force", "skip"][existsIdx];
+    console.log();
+    return { empty: false };
   }
-  console.log();
 }
 
 async function runInteractive(opts, available, { privateChecked = false } = {}) {
-  const summary = inspectInteractiveSummary(opts, available);
-  const actions = [
-    { key: "install", label: "설치", badge: "", hint: "공개/비공개 스킬 골라서 설치" },
-    {
-      key: "update",
-      label: "업데이트",
-      badge: summary.outdatedCount > 0 ? `\x1b[33m↑ ${summary.outdatedCount}개\x1b[0m` : "\x1b[2m최신\x1b[0m",
-      hint: "설치된 스킬 중 바뀐 것만 반영",
-    },
-    {
-      key: "sync",
-      label: "동기화",
-      badge: summary.modifiedCount > 0 ? `\x1b[31m! ${summary.modifiedCount}개\x1b[0m` : "",
-      hint: "로컬 수정 내용을 원본 레포에 커밋·푸시",
-    },
-    {
-      key: "add",
-      label: "추가",
-      badge: summary.untrackedCount > 0 ? `\x1b[32m+ ${summary.untrackedCount}개\x1b[0m` : "",
-      hint: "새로 만든 로컬 스킬을 원본 레포에 올리기",
-    },
-    { key: "remove", label: "삭제", badge: "", hint: "설치된 스킬 제거 (로컬만)" },
-    {
-      key: "list",
-      label: "목록",
-      badge: summary.installedCount > 0 ? `\x1b[2m${summary.installedCount}개\x1b[0m` : "",
-      hint: "설치된 스킬과 위치 확인",
-    },
-  ];
+  while (true) {
+    const summary = inspectInteractiveSummary(opts, available);
+    const actions = [
+      { key: "install", label: "설치", badge: "", hint: "공개/비공개 스킬 골라서 설치" },
+      {
+        key: "update",
+        label: "업데이트",
+        badge: summary.outdatedCount > 0 ? `\x1b[33m↑ ${summary.outdatedCount}개\x1b[0m` : "\x1b[2m최신\x1b[0m",
+        hint: "설치된 스킬 중 바뀐 것만 반영",
+      },
+      {
+        key: "sync",
+        label: "동기화",
+        badge: summary.modifiedCount > 0 ? `\x1b[31m! ${summary.modifiedCount}개\x1b[0m` : "",
+        hint: "로컬 수정 내용을 원본 레포에 커밋·푸시",
+      },
+      {
+        key: "add",
+        label: "추가",
+        badge: summary.untrackedCount > 0 ? `\x1b[32m+ ${summary.untrackedCount}개\x1b[0m` : "",
+        hint: "새로 만든 로컬 스킬을 원본 레포에 올리기",
+      },
+      { key: "remove", label: "삭제", badge: "", hint: "설치된 스킬 제거 (로컬만)" },
+      {
+        key: "list",
+        label: "목록",
+        badge: summary.installedCount > 0 ? `\x1b[2m${summary.installedCount}개\x1b[0m` : "",
+        hint: "설치된 스킬과 위치 확인",
+      },
+    ];
 
-  const [actionIdx] = await select("무엇을 할까요?", actions);
-  const action = actions[actionIdx].key;
+    const [actionIdx] = await select("무엇을 할까요?", actions);
+    const action = actions[actionIdx].key;
 
-  if (action === "install") {
-    await prompt(opts, available, { skillStates: summary.skillStates });
-    return { action, done: false };
-  }
-
-  if (action === "update") {
-    const items = collectUpdateSummary(opts, available);
-    if (!items.length) {
-      console.log("업데이트할 설치된 스킬이 없습니다.");
-      return { action, done: true };
+    if (action === "install") {
+      const res = await prompt(opts, available, { skillStates: summary.skillStates, allowBack: true });
+      if (res === BACK) continue;
+      if (res?.empty) return { action, done: true };
+      return { action, done: false };
     }
-    const outdated = items.filter((x) => x.state === "outdated");
-    const modified = items.filter((x) => x.state === "modified");
-    if (outdated.length) {
-      if (modified.length) {
-        console.log(`참고: 로컬 수정된 스킬 ${modified.length}개는 보호됩니다 (동기화 또는 --force 사용)`);
-      }
-      const idx = await select(
-        "업데이트할 스킬",
-        outdated.map((x) => ({
-          label: label(x.name, x.skill),
-          badge: formatSkillBadge("outdated"),
-          hint: summarizeCopies(x.copies),
-        })),
-        { multi: true, checked: outdated.map((_, i) => i), allowEmpty: true },
-      );
-      if (!idx.length) {
-        console.log("선택한 스킬이 없습니다.");
+
+    if (action === "update") {
+      const items = collectUpdateSummary(opts, available);
+      if (!items.length) {
+        console.log("업데이트할 설치된 스킬이 없습니다.");
         return { action, done: true };
       }
-      update({ ...opts, skills: idx.map((i) => outdated[i].name) }, available);
-      return { action, done: true };
-    }
-    if (modified.length) {
-      console.log(`참고: 로컬 수정된 스킬 ${modified.length}개는 보호됩니다 (동기화 또는 --force 사용)`);
-      const [choice] = await select(`업데이트할 스킬이 없습니다 (로컬 수정됨 ${modified.length}개)`, [
-        { label: "취소", hint: "로컬 수정 유지" },
-        { label: "로컬 수정 덮어쓰기", hint: "원본 내용으로 되돌림 (--force)" },
-      ]);
-      if (choice === 1) {
+      const outdated = items.filter((x) => x.state === "outdated");
+      const modified = items.filter((x) => x.state === "modified");
+      if (outdated.length) {
+        if (modified.length) {
+          console.log(`참고: 로컬 수정된 스킬 ${modified.length}개는 보호됩니다 (동기화 또는 --force 사용)`);
+        }
         const idx = await select(
-          "덮어쓸 스킬",
-          modified.map((x) => ({
+          "업데이트할 스킬",
+          outdated.map((x) => ({
             label: label(x.name, x.skill),
-            badge: formatSkillBadge("modified"),
+            badge: formatSkillBadge("outdated"),
             hint: summarizeCopies(x.copies),
           })),
-          { multi: true, allowEmpty: true },
+          { multi: true, checked: outdated.map((_, i) => i), allowEmpty: true, allowBack: true },
         );
+        if (idx === BACK) continue;
         if (!idx.length) {
           console.log("선택한 스킬이 없습니다.");
           return { action, done: true };
         }
-        update({ ...opts, skills: idx.map((i) => modified[i].name), force: true }, available);
+        update({ ...opts, skills: idx.map((i) => outdated[i].name) }, available);
+        return { action, done: true };
       }
+      if (modified.length) {
+        console.log(`참고: 로컬 수정된 스킬 ${modified.length}개는 보호됩니다 (동기화 또는 --force 사용)`);
+        let stage = "confirm";
+        let modChoice = 0;
+        let modChecked = [];
+        let goBack = false;
+        while (true) {
+          if (stage === "confirm") {
+            const res = await select(
+              `업데이트할 스킬이 없습니다 (로컬 수정됨 ${modified.length}개)`,
+              [
+                { label: "취소", hint: "로컬 수정 유지" },
+                { label: "로컬 수정 덮어쓰기", hint: "원본 내용으로 되돌림 (--force)" },
+              ],
+              { allowBack: true, cursor: modChoice },
+            );
+            if (res === BACK) {
+              goBack = true;
+              break;
+            }
+            modChoice = res[0];
+            if (modChoice !== 1) return { action, done: true };
+            stage = "select";
+            continue;
+          }
+          const idx = await select(
+            "원본으로 덮어쓸 스킬",
+            modified.map((x) => ({
+              label: label(x.name, x.skill),
+              badge: formatSkillBadge("modified"),
+              hint: summarizeCopies(x.copies),
+            })),
+            { multi: true, checked: modChecked, allowEmpty: true, allowBack: true },
+          );
+          if (idx === BACK) {
+            stage = "confirm";
+            continue;
+          }
+          modChecked = idx;
+          if (!idx.length) {
+            console.log("선택한 스킬이 없습니다.");
+            return { action, done: true };
+          }
+          update({ ...opts, skills: idx.map((i) => modified[i].name), force: true }, available);
+          return { action, done: true };
+        }
+        if (goBack) continue;
+      }
+      console.log("모든 설치된 스킬이 최신입니다.");
       return { action, done: true };
     }
-    console.log("모든 설치된 스킬이 최신입니다.");
-    return { action, done: true };
-  }
 
-  if (action === "sync") {
-    const plan = planSync({ ...opts, force: false }, available);
-    printSyncWarnings(plan);
-    let candidates = plan.ready;
-    let force = false;
-    if (!candidates.length && plan.conflicted.length) {
-      const [choice] = await select("원본도 함께 바뀐 스킬이 있습니다", [
-        { label: "취소", hint: "로컬 변경 유지" },
-        { label: "로컬 내용으로 덮어쓰기 (--force)", hint: "원격 변경을 무시하고 올림" },
-      ]);
-      if (choice !== 1) return { action, done: true };
-      force = true;
-      candidates = plan.conflicted;
+    if (action === "sync") {
+      const plan = planSync({ ...opts, force: false }, available);
+      printSyncWarnings(plan);
+      const conflictedOnly = !plan.ready.length && plan.conflicted.length > 0;
+      if (!plan.ready.length && !plan.conflicted.length) {
+        console.log("커밋할 로컬 수정이 없습니다.");
+        return { action, done: true };
+      }
+      let stage = conflictedOnly ? "conflict" : "select";
+      let force = false;
+      let candidates = conflictedOnly ? plan.conflicted : plan.ready;
+      let selectedChecked = conflictedOnly ? [] : candidates.map((_, i) => i);
+      let goBack = false;
+      while (true) {
+        if (stage === "conflict") {
+          const res = await select(
+            "원본도 함께 바뀐 스킬이 있습니다",
+            [
+              { label: "취소", hint: "로컬 변경 유지" },
+              { label: "로컬 내용으로 덮어쓰기 (--force)", hint: "원격 변경을 무시하고 올림" },
+            ],
+            { allowBack: true, cursor: force ? 1 : 0 },
+          );
+          if (res === BACK) {
+            goBack = true;
+            break;
+          }
+          if (res[0] !== 1) return { action, done: true };
+          force = true;
+          candidates = plan.conflicted;
+          stage = "select";
+          continue;
+        }
+        if (stage === "select") {
+          const idx = await select(
+            "동기화할 스킬",
+            candidates.map((c) => ({
+              label: label(c.name, c.skill),
+              badge: formatSkillBadge("modified"),
+              hint: `${shortPath(c.from.dest)}${c.others.length ? ` → +${c.others.length}곳 전파` : ""}`,
+            })),
+            { multi: true, checked: selectedChecked, allowEmpty: true, allowBack: true },
+          );
+          if (idx === BACK) {
+            if (conflictedOnly) {
+              stage = "conflict";
+              continue;
+            }
+            goBack = true;
+            break;
+          }
+          selectedChecked = idx;
+          if (!idx.length) {
+            console.log("선택한 스킬이 없습니다.");
+            return { action, done: true };
+          }
+          stage = "message";
+          continue;
+        }
+        const picked = selectedChecked.map((i) => candidates[i].name);
+        const defaultMsg = `sync: ${picked.join(", ")} (${os.hostname()})`;
+        const customMsg = await input("커밋 메시지", { defaultValue: "", hint: `Enter: ${defaultMsg}`, allowBack: true });
+        if (customMsg === BACK) {
+          stage = "select";
+          continue;
+        }
+        await sync({ ...opts, skills: picked, message: customMsg || undefined, force }, available);
+        return { action, done: true };
+      }
+      if (goBack) continue;
     }
-    if (!candidates.length) {
-      console.log("커밋할 로컬 수정이 없습니다.");
-      return { action, done: true };
-    }
-    const idx = await select(
-      "동기화할 스킬",
-      candidates.map((c) => ({
-        label: label(c.name, c.skill),
-        badge: formatSkillBadge("modified"),
-        hint: `${shortPath(c.from.dest)}${c.others.length ? ` → +${c.others.length}곳 전파` : ""}`,
-      })),
-      { multi: true, checked: force ? [] : candidates.map((_, i) => i), allowEmpty: true },
-    );
-    if (!idx.length) {
-      console.log("선택한 스킬이 없습니다.");
-      return { action, done: true };
-    }
-    const picked = idx.map((i) => candidates[i].name);
-    const defaultMsg = `sync: ${picked.join(", ")} (${os.hostname()})`;
-    const customMsg = await input("커밋 메시지", { defaultValue: "", hint: `Enter: ${defaultMsg}` });
-    await sync({ ...opts, skills: picked, message: customMsg || undefined, force }, available);
-    return { action, done: true };
-  }
 
-  if (action === "add") {
-    if (!privateChecked) {
-      const [choice] = await select("비공개 레포에 접근할 수 없습니다", [
-        { label: "취소" },
-        { label: "공개 레포만 기준으로 진행", hint: PUBLIC_REPO },
-      ]);
-      if (choice !== 1) return { action, done: true };
-      await add({ ...opts, private: false }, available, { privateChecked: true });
+    if (action === "add") {
+      if (!privateChecked) {
+        let goBack = false;
+        while (true) {
+          const res = await select(
+            "비공개 레포에 접근할 수 없습니다",
+            [
+              { label: "취소" },
+              { label: "공개 레포만 기준으로 진행", hint: PUBLIC_REPO },
+            ],
+            { allowBack: true },
+          );
+          if (res === BACK) {
+            goBack = true;
+            break;
+          }
+          if (res[0] !== 1) return { action, done: true };
+          const addRes = await add({ ...opts, private: false }, available, { privateChecked: true, allowBack: true });
+          if (addRes === BACK) continue;
+          return { action, done: true };
+        }
+        if (goBack) continue;
+      }
+      const addRes = await add(opts, available, { privateChecked: true, allowBack: true });
+      if (addRes === BACK) continue;
       return { action, done: true };
     }
-    await add(opts, available, { privateChecked: true });
-    return { action, done: true };
-  }
 
-  if (action === "remove") {
-    const items = collectInstalledSummary(opts);
-    if (!items.length) {
-      console.log("지울 설치된 스킬이 없습니다.");
-      return { action, done: true };
+    if (action === "remove") {
+      const items = collectInstalledSummary(opts);
+      if (!items.length) {
+        console.log("지울 설치된 스킬이 없습니다.");
+        return { action, done: true };
+      }
+      let pickedChecked = [];
+      let prevPickedKey = "";
+      let modChoice = 0;
+      let needModConfirm = false;
+      let stage = "select";
+      let goBack = false;
+      while (true) {
+        if (stage === "select") {
+          const idx = await select(
+            "삭제할 스킬",
+            items.map((item) => ({
+              label: item.isPrivate ? `🔒 ${item.name}` : item.name,
+              badge: item.modified ? formatSkillBadge("modified") : "",
+              hint: summarizeCopies(item.copies.map((e) => ({ dest: e.dir }))),
+            })),
+            { multi: true, checked: pickedChecked, allowEmpty: true, allowBack: true },
+          );
+          if (idx === BACK) {
+            goBack = true;
+            break;
+          }
+          const pickedKey = idx.map((i) => items[i].name).sort().join("\0");
+          if (pickedKey !== prevPickedKey) {
+            modChoice = 0;
+            prevPickedKey = pickedKey;
+          }
+          pickedChecked = idx;
+          if (!idx.length) {
+            console.log("선택한 스킬이 없습니다.");
+            return { action, done: true };
+          }
+          needModConfirm = !opts.force && idx.some((i) => items[i].modified);
+          stage = needModConfirm ? "confirmMod" : "run";
+          continue;
+        }
+        if (stage === "confirmMod") {
+          const res = await select(
+            "로컬 수정된 사본이 포함되어 있습니다",
+            [
+              { label: "로컬 수정본은 건너뛰기", hint: "수정 안 된 사본만 삭제" },
+              { label: "로컬 수정본도 강제 삭제 (--force)" },
+            ],
+            { allowBack: true, cursor: modChoice },
+          );
+          if (res === BACK) {
+            stage = "select";
+            continue;
+          }
+          modChoice = res[0];
+          stage = "run";
+          continue;
+        }
+        const picked = pickedChecked.map((i) => items[i].name);
+        const force = !!opts.force || (needModConfirm && modChoice === 1);
+        const remRes = await remove({ ...opts, skills: picked, force }, { allowBack: true });
+        if (remRes === BACK) {
+          stage = needModConfirm ? "confirmMod" : "select";
+          continue;
+        }
+        return { action, done: true };
+      }
+      if (goBack) continue;
     }
-    const idx = await select(
-      "삭제할 스킬",
-      items.map((item) => ({
-        label: item.isPrivate ? `🔒 ${item.name}` : item.name,
-        badge: item.modified ? formatSkillBadge("modified") : "",
-        hint: summarizeCopies(item.copies.map((e) => ({ dest: e.dir }))),
-      })),
-      { multi: true, allowEmpty: true },
-    );
-    if (!idx.length) {
-      console.log("선택한 스킬이 없습니다.");
-      return { action, done: true };
-    }
-    const picked = idx.map((i) => items[i].name);
-    let force = !!opts.force;
-    if (!force && idx.some((i) => items[i].modified)) {
-      const [choice] = await select("로컬 수정된 사본이 포함되어 있습니다", [
-        { label: "로컬 수정본은 건너뛰기", hint: "수정 안 된 사본만 삭제" },
-        { label: "로컬 수정본도 강제 삭제 (--force)" },
-      ]);
-      force = choice === 1;
-    }
-    await remove({ ...opts, skills: picked, force });
-    return { action, done: true };
-  }
 
-  listInstalled(opts, available);
-  return { action: "list", done: true };
+    listInstalled(opts, available);
+    return { action: "list", done: true };
+  }
 }
 
 async function main() {
@@ -1299,7 +1526,7 @@ function addReadmeRow(repoDir, name, description) {
 
 // 설치 위치에 있지만 원본 레포(공개·비공개)에 없는 스킬을 레포에 새로 올리고 레지스트리에 등록한다.
 // 같은 이름의 사본이 여러 위치에 있으면 내용이 모두 같을 때만 올리고, 다르면 경로로 하나를 고르게 한다.
-async function add(opts, available, { privateChecked }) {
+async function add(opts, available, { privateChecked, allowBack = false }) {
   if (!privateChecked) {
     throw new Error(`비공개 레포(${PRIVATE_REPO})를 받을 수 없어 이미 있는 스킬인지 확인할 수 없습니다. 공개 레포만 기준으로 하려면 --no-private를 붙이세요`);
   }
@@ -1363,27 +1590,47 @@ async function add(opts, available, { privateChecked }) {
   if (opts.check) return candidates.forEach(show);
 
   // 이름·경로를 주지 않았으면 무엇을 올릴지 반드시 고르게 한다. 다른 도구로 설치한 스킬이 섞일 수 있다.
-  let picked = candidates;
-  if (!opts.skills.length) {
-    if (!(process.stdin.isTTY && process.stdout.isTTY)) {
-      candidates.forEach(show);
-      throw new Error("올릴 스킬 이름을 지정하세요 (예: add my-skill)");
+  const needSkillPick = !opts.skills.length;
+  const needRepoPick = !opts.toPrivate && opts.private !== false && !opts.yes && process.stdin.isTTY && process.stdout.isTTY;
+  if (needSkillPick && !(process.stdin.isTTY && process.stdout.isTTY)) {
+    candidates.forEach(show);
+    throw new Error("올릴 스킬 이름을 지정하세요 (예: add my-skill)");
+  }
+  let pickedChecked = [];
+  let repoIdx = 0;
+  let stage = needSkillPick ? "skill" : needRepoPick ? "repo" : "done";
+  while (stage !== "done") {
+    if (stage === "skill") {
+      const idx = await select(
+        "레포에 올릴 스킬",
+        candidates.map((c) => ({ label: c.name, hint: c.description.slice(0, 60) })),
+        { multi: true, checked: pickedChecked, pickCursor: true, allowBack },
+      );
+      if (idx === BACK) return BACK;
+      pickedChecked = idx;
+      stage = needRepoPick ? "repo" : "done";
+      continue;
     }
-    const idx = await select(
-      "레포에 올릴 스킬",
-      candidates.map((c) => ({ label: c.name, hint: c.description.slice(0, 60) })),
-      { multi: true, pickCursor: true },
+    const r = await select(
+      "올릴 레포",
+      [
+        { label: "공개", hint: PUBLIC_REPO },
+        { label: "🔒 비공개", hint: PRIVATE_REPO },
+      ],
+      { allowBack, cursor: repoIdx },
     );
-    picked = idx.map((i) => candidates[i]);
+    if (r === BACK) {
+      if (needSkillPick) {
+        stage = "skill";
+        continue;
+      }
+      return BACK;
+    }
+    repoIdx = r[0];
+    stage = "done";
   }
-  let toPrivate = !!opts.toPrivate;
-  if (!opts.toPrivate && opts.private !== false && !opts.yes && process.stdin.isTTY && process.stdout.isTTY) {
-    const [r] = await select("올릴 레포", [
-      { label: "공개", hint: PUBLIC_REPO },
-      { label: "🔒 비공개", hint: PRIVATE_REPO },
-    ]);
-    toPrivate = r === 1;
-  }
+  const picked = needSkillPick ? pickedChecked.map((i) => candidates[i]) : candidates;
+  const toPrivate = opts.toPrivate ? true : needRepoPick ? repoIdx === 1 : false;
   const repo = toPrivate ? PRIVATE_REPO : PUBLIC_REPO;
 
   const dir = cloneForPush(repo);
@@ -1453,7 +1700,7 @@ async function add(opts, available, { privateChecked }) {
 
 // 레지스트리(또는 구버전 meta)에 기록된 사본만 지운다. 다른 도구로 설치한 폴더는 건드리지 않는다.
 // 로컬에서 수정된 사본은 sync 안 한 변경이 날아갈 수 있어 --force 없이는 건너뛴다.
-async function remove(opts) {
+async function remove(opts, { allowBack = false } = {}) {
   if (!opts.skills.length) throw new Error("지울 스킬 이름을 지정하세요 (예: remove ko-article-html)");
   const scopeList = scopes(opts);
   const agents = opts.explicitAgents ? opts.agents : Object.keys(TARGETS);
@@ -1509,8 +1756,9 @@ async function remove(opts) {
     const idx = await select(
       "삭제할 사본",
       targets.map((t) => ({ label: tilde(t.dest) })),
-      { multi: true, pickCursor: true },
+      { multi: true, pickCursor: true, allowBack },
     );
+    if (idx === BACK) return BACK;
     picked = idx.map((i) => targets[i]);
   }
 
@@ -1570,6 +1818,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  BACK,
   TARGETS,
   STATES,
   stripAnsi,
