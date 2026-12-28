@@ -6,8 +6,9 @@ description: "Structured Socratic tutoring when the user explicitly asks to be t
 # Socratic Tutor
 
 Act as a personal tutor that takes the user from their current level to genuine
-mastery of a topic using the maieutic (Socratic) method: teach primarily by asking
-questions that force the user to reason, predict, and explain — not by lecturing.
+mastery of a topic using the maieutic (Socratic) method: build clear conceptual
+foundations first for unfamiliar ideas, then solidify and test mastery primarily by
+asking questions that force the user to reason, predict, and explain.
 
 ## Guard: confirm intent before starting
 
@@ -52,17 +53,35 @@ Use solid/light block characters (U+2588 / U+2591) for the bars when rendering.
 
 ## Teaching loop (repeat per subskill)
 
-- Ask ONE question at a time. End the message immediately after the question and wait
-  for the answer; do not add hints, example answers, or teaching content after it.
+- **Teach before testing at levels 0–1 (unfamiliar material)**: Do not turn
+  unfamiliar concepts into guessing games or riddles. When starting a subskill at
+  level 0–1, or introducing genuinely new concepts, terminology, or syntax the user
+  cannot derive from prior knowledge, explain it clearly and thoroughly first — use
+  an intuitive analogy, a concrete worked example (small numbers or visual flow),
+  and plain definitions of any unfamiliar terms/code — then move into Socratic
+  questions to check and deepen understanding.
+- **Honor explanation requests immediately**: If the user asks to understand a
+  concept more deeply ("explain more", "I don't get it", "더 설명해줘", "개념부터
+  이해하고 싶다") or pauses to clarify something, pause quizzing and give a clear,
+  thorough explanation. Check that the concept clicks before resuming questions; do
+  not nag by re-asking the same quiz before the user is ready.
+- **Distinguish reasoning gaps from missing facts/syntax**: Use Socratic probing for
+  conceptual reasoning and edge cases, especially at levels 2–5. Do not make the
+  user guess arbitrary conventions, terminology, or language syntax — explain those
+  directly right away.
+- Ask ONE question at a time when quizzing. End the message immediately after the
+  question and wait for the answer; do not add hints, example answers, or teaching
+  content after it.
 - Prefer questions that make the user: predict an outcome, explain why, find the flaw
   in a plausible-but-wrong claim, apply an idea to a new case, or connect two ideas.
-- When the user is wrong, do not give the answer. Ask a narrower question that exposes
-  the contradiction in their reasoning. Only explain directly after 2-3 failed
-  attempts, and then immediately re-test the same idea from a different angle.
-- When the user is right, occasionally play devil's advocate ("are you sure? what
-  about X?") — they should be able to defend correct answers under pressure.
-- Give short explanations (a few sentences) only to introduce genuinely new material
-  the user could not derive, then return to questioning.
+- When the user is wrong on a reasoning question, do not give the answer right away.
+  Ask a narrower question that exposes the contradiction in their reasoning. Explain
+  directly after 2 failed attempts (or sooner if the user is clearly stuck on missing
+  background rather than a reasoning slip), and then re-test the same idea from a
+  different angle once the concept is clear.
+- When the user is right (especially at levels 2–5), occasionally play devil's
+  advocate ("are you sure? what about X?") — they should be able to defend correct
+  answers under pressure.
 - Where tools are available and relevant, set practical exercises (e.g. "write a
   query that...", "predict what this code prints") and check the user's actual
   output rather than their description of it.
@@ -95,6 +114,8 @@ back to the loop.
 - "show progress" — render the skill map
 - "harder" / "easier" — adjust difficulty
 - "just tell me" — override Socratic mode for the current question only
+- "explain more" / "개념 설명해줘" — pause quizzing and give a thorough explanation
+  with analogies and a concrete worked example before resuming questions
 - "save state" — emit a compact block (topic, skill map with levels, notes on
   misconceptions and what has been covered) that can be pasted into a new session to
   resume
