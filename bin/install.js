@@ -116,7 +116,8 @@ function repoUrls(repo, { preferSsh = false } = {}) {
 }
 
 const tempDirs = new Set();
-let tempExitHookInstalled = false;
+let exitHookInstalled = false;
+let cursorHidden = false;
 
 function cleanupTempDirs() {
   for (const dir of tempDirs) {
@@ -127,11 +128,27 @@ function cleanupTempDirs() {
   tempDirs.clear();
 }
 
-function registerTempDir(dir) {
-  if (!tempExitHookInstalled) {
-    tempExitHookInstalled = true;
-    process.on("exit", cleanupTempDirs);
+function restoreCursor() {
+  if (cursorHidden && process.stdout.isTTY) {
+    try {
+      process.stdout.write("\x1b[?25h");
+    } catch {}
+    cursorHidden = false;
   }
+}
+
+function installExitHook() {
+  if (!exitHookInstalled) {
+    exitHookInstalled = true;
+    process.once("exit", () => {
+      restoreCursor();
+      cleanupTempDirs();
+    });
+  }
+}
+
+function registerTempDir(dir) {
+  installExitHook();
   tempDirs.add(dir);
   return dir;
 }
@@ -592,6 +609,7 @@ function select(question, items, { multi = false, checked = [], allowEmpty = fal
     const on = new Set(checked);
     let cur = Number.isInteger(cursor) ? Math.max(0, Math.min(cursor, Math.max(0, items.length - 1))) : 0;
     let lines = 0;
+    let prevHasWrap = false;
     let error = "";
     const hint = (multi ? "↑↓ 이동 · space 선택 · a 전체 · enter 확인" : "↑↓ 이동 · enter 확인") + (allowBack ? " · ⌫/esc 뒤로" : "");
     const hasBadge = items.some((it) => it.badge);
@@ -599,7 +617,6 @@ function select(question, items, { multi = false, checked = [], allowEmpty = fal
     const hasBadgeAndHint = hasBadge && items.some((it) => it.hint);
     const maxBadgeWidth = hasBadgeAndHint ? Math.max(0, ...items.map((it) => displayWidth(it.badge || ""))) : 0;
     const render = () => {
-      if (lines) out.write(`\x1b[${lines}A\x1b[0J`);
       const rows = [`\x1b[1m? ${question}\x1b[0m \x1b[2m(${hint})\x1b[0m`, ...header];
       items.forEach((it, i) => {
         const pointer = i === cur ? "\x1b[36m❯\x1b[0m" : " ";
@@ -619,11 +636,28 @@ function select(question, items, { multi = false, checked = [], allowEmpty = fal
         rows.push(`${pointer} ${box}${label}${badgeCol}${hintCol}`);
       });
       if (error) rows.push(`\x1b[31m${error}\x1b[0m`);
-      out.write(rows.join("\n") + "\n");
       const cols = Math.max(1, out.columns || 80);
-      lines = out.isTTY
+      const nextLines = out.isTTY
         ? rows.reduce((sum, r) => sum + wrappedLineCount(r, cols), 0)
         : rows.length;
+      const hasWrap = out.isTTY && rows.some((r) => wrappedLineCount(r, cols) > 1);
+      const prevLines = lines;
+      let frame;
+      if (prevLines > 0) {
+        if (!hasWrap && !prevHasWrap) {
+          const trailingClear = prevLines > nextLines ? "\x1b[0J" : "";
+          frame = `\x1b[${prevLines}A${rows.map((r) => `\r${r}${displayWidth(r) < cols ? "\x1b[K" : ""}`).join("\n")}\n${trailingClear}`;
+        } else {
+          frame = `\x1b[${prevLines}A\x1b[0J${rows.join("\n")}\n`;
+        }
+      } else {
+        const hideCursor = out.isTTY ? "\x1b[?25l" : "";
+        if (out.isTTY) cursorHidden = true;
+        frame = `${hideCursor}${rows.join("\n")}\n`;
+      }
+      out.write(out.isTTY ? `\x1b[?2026h${frame}\x1b[?2026l` : frame);
+      lines = nextLines;
+      prevHasWrap = hasWrap;
     };
     const cleanup = () => {
       process.stdin.off("keypress", onKey);
@@ -632,22 +666,40 @@ function select(question, items, { multi = false, checked = [], allowEmpty = fal
     };
     const done = (result) => {
       cleanup();
-      out.write(`\x1b[${lines}A\x1b[0J`);
       const shown = result.map((i) => items[i].label).join(", ") || "없음";
-      out.write(`\x1b[32m✔\x1b[0m \x1b[1m${question}\x1b[0m \x1b[36m${shown}\x1b[0m\n`);
+      const clear = lines ? `\x1b[${lines}A\x1b[0J` : "";
+      const summary = `\x1b[32m✔\x1b[0m \x1b[1m${question}\x1b[0m \x1b[36m${shown}\x1b[0m\n`;
+      if (out.isTTY) {
+        out.write(`\x1b[?2026h${clear}${summary}\x1b[?25h\x1b[?2026l`);
+        cursorHidden = false;
+      } else {
+        out.write(`${clear}${summary}`);
+      }
       resolve(result);
     };
     const back = () => {
       cleanup();
-      if (lines) out.write(`\x1b[${lines}A\x1b[0J`);
+      const clear = lines ? `\x1b[${lines}A\x1b[0J` : "";
+      if (out.isTTY) {
+        out.write(`\x1b[?2026h${clear}\x1b[?25h\x1b[?2026l`);
+        cursorHidden = false;
+      } else if (clear) {
+        out.write(clear);
+      }
       resolve(BACK);
     };
     const onKey = (_, key = {}) => {
+      const hadError = Boolean(error);
       error = "";
       if (key.ctrl && key.name === "c") {
         process.stdin.off("keypress", onKey);
         process.stdin.setRawMode(false);
-        out.write("\n");
+        if (out.isTTY) {
+          out.write("\x1b[?25h\n");
+          cursorHidden = false;
+        } else {
+          out.write("\n");
+        }
         process.exit(130);
       }
       if (allowBack && (key.name === "backspace" || key.name === "escape")) return back();
@@ -662,9 +714,12 @@ function select(question, items, { multi = false, checked = [], allowEmpty = fal
         if (!on.size && pickCursor) return done([cur]);
         if (on.size || allowEmpty) return done([...on].sort((a, b) => a - b));
         error = "하나 이상 선택하세요";
+      } else if (!hadError) {
+        return;
       }
       render();
     };
+    if (out.isTTY) installExitHook();
     readline.emitKeypressEvents(process.stdin);
     process.stdin.setRawMode(true);
     process.stdin.resume();

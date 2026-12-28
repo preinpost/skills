@@ -382,7 +382,7 @@ test("select aligns badges, uses cyan checked circle, and keeps summary label un
   assert.doesNotMatch(output, /\x1b\[32m◉\x1b\[0m/);
 
   // Summary line must contain exact labels without padding spaces
-  const summaryLine = stripAnsi(output.trimEnd().split("\n").at(-1));
+  const summaryLine = stripAnsi(output).trimEnd().split("\n").at(-1);
   assert.equal(summaryLine, "✔ 설치할 스킬 short, 🔒 private-skill");
 });
 
@@ -410,7 +410,7 @@ test("select handles 'a' toggle all, allowEmpty=false validation, and badge-free
     [{ name: "a" }, { name: "a" }, { name: "return" }],
   );
   assert.deepEqual(cleared.result, []);
-  assert.equal(stripAnsi(cleared.output.trimEnd().split("\n").at(-1)), "✔ 옵션 없음");
+  assert.equal(stripAnsi(cleared.output).trimEnd().split("\n").at(-1), "✔ 옵션 없음");
 });
 
 test("select aligns hints when mixed with badges and omits trailing spaces without hint", async () => {
@@ -1613,7 +1613,7 @@ test("select renders header, clears wrapped header lines accurately on BACK and 
   assert.match(firstPlain[0], /^\? 상세/);
   assert.equal(firstPlain[1], "  ~/.claude/skills/foo  (최신, 2026-12-28)");
   assert.match(firstPlain[2], /^❯ a$/);
-  assert.ok(normal.output.endsWith("\x1b[4A\x1b[0J"), `expected 4-line clear, got ${JSON.stringify(normal.output)}`);
+  assert.ok(normal.output.endsWith("\x1b[4A\x1b[0J\x1b[?25h\x1b[?2026l"), `expected 4-line clear, got ${JSON.stringify(normal.output)}`);
   assert.doesNotMatch(normal.output, /✔/);
 
   // 2) Narrow columns=40: wrapped header row count is included on move and BACK
@@ -1628,7 +1628,7 @@ test("select renders header, clears wrapped header lines accurately on BACK and 
     1;
   assert.ok(expectedLines > 4, `expected wrapped lines > 4, got ${expectedLines}`);
   assert.ok(
-    wrapped.output.endsWith(`\x1b[${expectedLines}A\x1b[0J`),
+    wrapped.output.endsWith(`\x1b[${expectedLines}A\x1b[0J\x1b[?25h\x1b[?2026l`),
     `expected ${expectedLines}-line clear on BACK, got ${JSON.stringify(wrapped.output)}`,
   );
 
@@ -1965,7 +1965,7 @@ test("wrappedLineCount accounts for 2-cell CJK straddling terminal right edge an
     const qLine = "? 상세 (↑↓ 이동 · enter 확인 · ⌫/esc 뒤로)";
     const expectedLines = wrappedLineCount(qLine, 50) + wrappedLineCount(straddleHeader, 50) + 1 + 1;
     assert.equal(wrappedLineCount(straddleHeader, 50), 3);
-    assert.ok(output.endsWith(`\x1b[${expectedLines}A\x1b[0J`), `expected ${expectedLines}-line clear, got ${JSON.stringify(output)}`);
+    assert.ok(output.endsWith(`\x1b[${expectedLines}A\x1b[0J\x1b[?25h\x1b[?2026l`), `expected ${expectedLines}-line clear, got ${JSON.stringify(output)}`);
   } finally {
     Object.defineProperty(process, "stdout", { value: origStdout, configurable: true });
     Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
@@ -2159,4 +2159,121 @@ test("runInteractive list force_update preserves local edit on cancel/Backspace 
     const refreshedList = confirmRes.frames.filter((f) => stripAnsi(f).includes("? 설치된 스킬 목록")).at(-1);
     assert.match(stripAnsi(refreshedList), /mod-skill\s+● 최신/);
   });
+});
+
+test("select renders atomically in single write with synchronized output, in-place overwrite, cursor hide/restore, and skips invalid keys", async () => {
+  const items = [{ label: "alpha" }, { label: "beta" }, { label: "gamma" }];
+
+  // 1) Non-wrapping TTY arrow moves + invalid keys + done()
+  const moveRes = await runSelect(
+    "항목",
+    items,
+    { allowBack: true },
+    [{ name: "left" }, { name: "x" }, { name: "down" }, { name: "up" }, { name: "right" }, { name: "return" }],
+  );
+  assert.deepEqual(moveRes.result, [0]);
+  // Expected exact writes: initial (1) + down (1) + up (1) + done (1) = 4 (left, x, right produce 0 writes)
+  assert.equal(moveRes.frames.length, 4, `expected 4 atomic writes, got ${moveRes.frames.length}`);
+  for (const [i, frame] of moveRes.frames.entries()) {
+    assert.ok(frame.startsWith("\x1b[?2026h"), `frame ${i} missing sync start: ${JSON.stringify(frame)}`);
+    assert.ok(frame.endsWith("\x1b[?2026l"), `frame ${i} missing sync end: ${JSON.stringify(frame)}`);
+  }
+  // Initial render hides cursor
+  assert.ok(moveRes.frames[0].includes("\x1b[?25l"));
+  assert.ok(!moveRes.frames[0].includes("\x1b[0J"));
+  // Non-wrapping re-renders overwrite in-place with \x1b[K and NO \x1b[0J
+  for (const frame of moveRes.frames.slice(1, 3)) {
+    assert.ok(frame.includes("\x1b[4A\r"), `expected cursor-up in-place overwrite: ${JSON.stringify(frame)}`);
+    assert.ok(frame.includes("\x1b[K"), `expected line-end clear \\x1b[K: ${JSON.stringify(frame)}`);
+    assert.ok(!frame.includes("\x1b[0J"), `unexpected full-list clear \\x1b[0J on non-wrapping move: ${JSON.stringify(frame)}`);
+  }
+  // done() clears and restores cursor in a single atomic frame
+  assert.ok(moveRes.frames[3].includes("\x1b[4A\x1b[0J"));
+  assert.ok(moveRes.frames[3].includes("\x1b[?25h"));
+  assert.equal(stripAnsi(moveRes.frames[3]).trim(), "✔ 항목 alpha");
+
+  // 2) Error line growth & shrink uses trailing \x1b[0J only when prevLines > nextLines; back() restores cursor in 1 write
+  const errRes = await runSelect(
+    "필수",
+    items,
+    { multi: true, allowEmpty: false, allowBack: true },
+    [{ name: "return" }, { name: "x" }, { name: "escape" }],
+  );
+  assert.equal(errRes.result, BACK);
+  // initial (1) + error shown (1) + invalid key clears error (1) + back (1) = 4
+  assert.equal(errRes.frames.length, 4);
+  assert.ok(!errRes.frames[1].includes("\x1b[0J"), "growing error line must not emit \\x1b[0J");
+  assert.match(errRes.frames[1], /하나 이상 선택하세요/);
+  assert.ok(errRes.frames[2].includes("\x1b[5A\r"), "clearing error line must overwrite from prevLines=5");
+  assert.ok(errRes.frames[2].endsWith("\x1b[0J\x1b[?2026l"), "shrinking line count must append trailing \\x1b[0J");
+  assert.equal(errRes.frames[3], "\x1b[?2026h\x1b[4A\x1b[0J\x1b[?25h\x1b[?2026l");
+
+  // 3) Exact-width non-wrapping row omits trailing \x1b[K so VT100 pending-wrap does not erase the last column
+  const origOutExact = process.stdout;
+  const origInExact = process.stdin;
+  const exactChunks = [];
+  const exactOut = new EventEmitter();
+  exactOut.isTTY = true;
+  exactOut.columns = 50;
+  exactOut.write = (chunk) => {
+    exactChunks.push(String(chunk));
+    return true;
+  };
+  const exactIn = new EventEmitter();
+  exactIn.isTTY = true;
+  exactIn.setRawMode = () => {};
+  exactIn.resume = () => {};
+  exactIn.pause = () => {};
+  Object.defineProperty(process, "stdout", { value: exactOut, configurable: true });
+  Object.defineProperty(process, "stdin", { value: exactIn, configurable: true });
+  try {
+    const fullRow = "a".repeat(50);
+    const p = select("정폭", [{ label: "x" }, { label: "y" }], { allowBack: true, header: [fullRow] });
+    await new Promise((r) => setImmediate(r));
+    exactIn.emit("keypress", "", { name: "down" });
+    await new Promise((r) => setImmediate(r));
+    exactIn.emit("keypress", "", { name: "backspace" });
+    assert.equal(await p, BACK);
+  } finally {
+    Object.defineProperty(process, "stdout", { value: origOutExact, configurable: true });
+    Object.defineProperty(process, "stdin", { value: origInExact, configurable: true });
+  }
+  assert.ok(exactChunks[1].includes(`\r${"a".repeat(50)}\n`), `expected exact-50 row to omit \\x1b[K: ${JSON.stringify(exactChunks[1])}`);
+  assert.ok(!exactChunks[1].includes(`\r${"a".repeat(50)}\x1b[K`));
+  assert.ok(!exactChunks[1].includes("\x1b[0J"));
+
+  // 4) Non-TTY must not emit DEC 2026 or cursor hide/restore sequences
+  const origStdout = process.stdout;
+  const origStdin = process.stdin;
+  const nonTtyChunks = [];
+  const fakeOut = new EventEmitter();
+  fakeOut.isTTY = false;
+  fakeOut.write = (chunk) => {
+    nonTtyChunks.push(String(chunk));
+    return true;
+  };
+  const fakeIn = new EventEmitter();
+  fakeIn.isTTY = false;
+  fakeIn.setRawMode = () => {};
+  fakeIn.resume = () => {};
+  fakeIn.pause = () => {};
+  Object.defineProperty(process, "stdout", { value: fakeOut, configurable: true });
+  Object.defineProperty(process, "stdin", { value: fakeIn, configurable: true });
+  try {
+    const p = select("비TTY", items, {});
+    await new Promise((r) => setImmediate(r));
+    fakeIn.emit("keypress", "", { name: "down" });
+    await new Promise((r) => setImmediate(r));
+    fakeIn.emit("keypress", "", { name: "return" });
+    const res = await p;
+    assert.deepEqual(res, [1]);
+  } finally {
+    Object.defineProperty(process, "stdout", { value: origStdout, configurable: true });
+    Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
+  }
+  const nonTtyOut = nonTtyChunks.join("");
+  assert.equal(nonTtyChunks.length, 3);
+  for (const seq of ["\x1b[?2026h", "\x1b[?2026l", "\x1b[?25l", "\x1b[?25h"]) {
+    assert.ok(!nonTtyOut.includes(seq), `non-TTY output must not include ${JSON.stringify(seq)}`);
+  }
 });
