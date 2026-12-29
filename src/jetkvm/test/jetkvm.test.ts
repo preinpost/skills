@@ -433,6 +433,27 @@ describe("H264Depacketizer", () => {
     assert.equal(losses, 1);
   });
 
+  it("holds a dense keyframe behind a gap without giving up by default", () => {
+    const count = 376;
+    const run = (opts?: { maxReorderPackets: number }) => {
+      let losses = 0;
+      const dep = new H264Depacketizer(() => losses++, opts);
+      dep.pushRtpPacket(Buffer.from([0x67, 0x42, 0x00, 0x1f]), false, 0, 0);
+      dep.pushRtpPacket(Buffer.from([0x68, 0xce, 0x3c, 0x80]), false, 1, 0);
+      const fu = (i: number) => Buffer.from([0x7c, (i === 0 ? 0x80 : i === count - 1 ? 0x40 : 0) | 5, i & 0xff]);
+      // The first packet of the keyframe arrives last, still within the reorder window.
+      for (let i = 1; i < count; i++) dep.pushRtpPacket(fu(i), i === count - 1, 2 + i, 100);
+      return { units: dep.pushRtpPacket(fu(0), false, 2, 200), losses: () => losses };
+    };
+    const { units, losses } = run();
+    assert.equal(losses(), 0);
+    assert.deepEqual(units.map((u) => [u.isKeyframe, u.nals[0].length]), [[true, count + 1]]);
+
+    const small = run({ maxReorderPackets: 64 });
+    assert.ok(small.losses() > 0);
+    assert.deepEqual(small.units, []);
+  });
+
   it("encodes, decodes, and crops PNGs without ffmpeg", async () => {
     assert.deepEqual(resolveCropRect("top-left", 1920, 1080), { x: 0, y: 0, w: 960, h: 540 });
     assert.deepEqual(resolveCropRect("800x400+10+20", 1920, 1080), { x: 10, y: 20, w: 800, h: 400 });

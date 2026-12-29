@@ -95,7 +95,10 @@ export function seqDiff(a: number, b: number): number {
 export interface ReorderOptions {
   /** How long a packet may wait for the ones missing before it (default 300). */
   reorderWindowMs?: number;
-  /** How many packets may wait at once (default 64). */
+  /**
+   * How many packets may wait at once (default 1024). It only bounds memory: a dense keyframe alone is about
+   * 376 packets, and a lower limit gives up on gaps that would still close within the reorder window.
+   */
   maxReorderPackets?: number;
 }
 
@@ -131,7 +134,7 @@ export class H264Depacketizer {
   constructor(onPacketLoss?: () => void, opts: ReorderOptions = {}) {
     this.onPacketLoss = onPacketLoss;
     this.reorderWindowMs = opts.reorderWindowMs ?? 300;
-    this.maxReorderPackets = opts.maxReorderPackets ?? 64;
+    this.maxReorderPackets = opts.maxReorderPackets ?? 1024;
   }
 
   /**
