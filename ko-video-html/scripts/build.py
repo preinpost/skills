@@ -2,7 +2,6 @@
 """Build a self-contained bilingual video/podcast transcript HTML file.
 
     python3 build.py transcript.json --out <slug>-ko.html
-        [--thumb thumb.jpg]
         [--template /path/to/template.html]
         [--og-base https://s3.preinpost.in/public/article-translate]
         [--export-md ./md_dir]
@@ -11,10 +10,8 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import html
 import json
-import mimetypes
 import re
 import sys
 from pathlib import Path
@@ -32,34 +29,6 @@ def fmt_time(sec: int | float | None) -> str:
     if h > 0:
         return f"{h:02d}:{m:02d}:{sec_i:02d}"
     return f"{m:02d}:{sec_i:02d}"
-
-
-def build_fallback_cover_svg(title: str, subtitle: str, platform: str) -> str:
-    """Minimal warm-charcoal editorial SVG cover when no thumbnail image is supplied."""
-    short_title = (title or "Transcript")[:56]
-    short_sub = (subtitle or platform or "")[:48]
-    svg = (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450" width="800" height="450">'
-        '<rect width="800" height="450" fill="#1C1A18"/>'
-        '<rect x="28" y="28" width="744" height="394" fill="none" stroke="rgba(245,242,235,0.14)" stroke-width="1"/>'
-        f'<text x="56" y="88" fill="#D98A5F" font-family="system-ui,sans-serif" font-size="20" font-weight="600" letter-spacing="1">{esc(platform.upper())}</text>'
-        f'<text x="56" y="232" fill="#ECE8E1" font-family="system-ui,sans-serif" font-size="30" font-weight="700">{esc(short_title)}</text>'
-        f'<text x="56" y="276" fill="#9A9389" font-family="system-ui,sans-serif" font-size="20">{esc(short_sub)}</text>'
-        '</svg>'
-    )
-    b64 = base64.b64encode(svg.encode("utf-8")).decode("ascii")
-    return f"data:image/svg+xml;base64,{b64}"
-
-
-def load_thumb_data_uri(thumb_path: Path | None, title: str, subtitle: str, platform: str) -> str:
-    if thumb_path and thumb_path.exists() and thumb_path.is_file():
-        raw = thumb_path.read_bytes()
-        mime, _ = mimetypes.guess_type(thumb_path.name)
-        if not mime or not mime.startswith("image/"):
-            mime = "image/jpeg"
-        b64 = base64.b64encode(raw).decode("ascii")
-        return f"data:{mime};base64,{b64}"
-    return build_fallback_cover_svg(title, subtitle, platform)
 
 
 def render_bilingual_name(ko: str, en: str, source_lang: str) -> str:
@@ -141,7 +110,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Build single-file ko-video-html transcript HTML.")
     p.add_argument("input_json", help="Path to unified transcript.json")
     p.add_argument("--out", required=True, help="Output HTML path")
-    p.add_argument("--thumb", default="", help="Path to local thumbnail image (JPEG/PNG/WebP)")
+    p.add_argument("--thumb", default="", help="(Deprecated, ignored) Kept for CLI backward compatibility")
     p.add_argument("--template", default="", help="Custom template.html path")
     p.add_argument("--og-base", default="", help="Public base URL for OG meta tags (e.g. https://s3.preinpost.in/public/article-translate)")
     p.add_argument("--export-md", default="", help="Optional directory to also export EN/KO/bilingual Markdown")
@@ -185,9 +154,6 @@ def main() -> None:
 
     has_inline = (media_type == "youtube" and bool(video_id)) or (media_type == "audio" and bool(audio_url))
     external_url_initial = f"https://www.youtube.com/watch?v={video_id}&t=0s" if (media_type == "youtube" and video_id) else (source_url or "#")
-
-    thumb_path = Path(args.thumb) if args.thumb else None
-    thumb_data_uri = load_thumb_data_uri(thumb_path, title_en, subtitle_en, platform)
 
     # OG metadata (inserted when --og-base is given)
     og_meta_html = ""
@@ -370,7 +336,8 @@ def main() -> None:
     config_json = json.dumps(config_obj, ensure_ascii=False).replace("</", "<\\/")
 
     media_panel_label_ko = "유튜브 영상" if media_type == "youtube" else ("오디오 플레이어" if media_type == "audio" else "원본 미디어")
-    facade_aria_ko = "이 화면에서 재생" if has_inline else f"{platform}에서 열기"
+    play_btn_text_ko = "오디오 재생" if media_type == "audio" else "영상 재생"
+    play_btn_aria_ko = "이 화면에서 재생" if has_inline else f"{platform}에서 열기"
     ext_link_aria_ko = f"새 탭에서 {platform} 열기"
 
     replacements = {
@@ -382,14 +349,11 @@ def main() -> None:
         "{{SOURCE_LANG_LABEL}}": esc(source_lang_label),
         "{{SYNC_HIDDEN_ATTR}}": "" if has_inline else " hidden",
         "{{MEDIA_PANEL_LABEL_KO}}": esc(media_panel_label_ko),
-        "{{FACADE_EXTRA_CLASS}}": "" if (has_inline or source_url) else " is-static",
-        "{{FACADE_ARIA_KO}}": esc(facade_aria_ko),
-        "{{THUMB_DATA_URI}}": thumb_data_uri,
-        "{{THUMB_ALT_KO}}": esc(f"{title_ko} 썸네일"),
-        "{{PLAY_CIRCLE_HIDDEN_ATTR}}": "" if has_inline else " hidden",
         "{{DURATION}}": esc(duration),
         "{{FIRST_TS}}": esc(first_ts),
         "{{FIRST_CH_KO}}": esc(first_ch_ko),
+        "{{PLAY_BTN_ARIA_KO}}": esc(play_btn_aria_ko),
+        "{{PLAY_BTN_TEXT_KO}}": esc(play_btn_text_ko),
         "{{PLAY_BTN_HIDDEN_ATTR}}": "" if has_inline else " hidden",
         "{{EXTERNAL_URL_INITIAL}}": esc(external_url_initial),
         "{{EXT_LINK_ARIA_KO}}": esc(ext_link_aria_ko),

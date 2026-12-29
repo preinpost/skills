@@ -8,7 +8,7 @@
 
 | 영역 | 폭 / 크기 | 역할 |
 |---|---|---|
-| 좌상단 `.video-panel` | `--left-w: clamp(340px, 33vw, 480px)` | 16:9 썸네일 파사드 / 인라인 플레이어 + 상태 바 |
+| 좌상단 `.video-panel` | `--left-w: clamp(340px, 33vw, 480px)` | 기본 컴팩트 플레이어 바(시각·챕터·총길이·재생·외부 링크). `영상 재생` 클릭 시 16:9 인라인 플레이어 펼침·접기 |
 | 좌하단 `.toc-panel` | 좌측 잔여 높이 스크롤 | 챕터 목차(타임스탬프 + 한국어/원문 제목) |
 | `#resizer` | `14px` 거터 + `1px` 중앙선 | 마우스 드래그 및 키보드(`ArrowLeft/Right`, `Shift` 64px, `Home/End`) 너비 조절 |
 | 우측 `<main>` | 잔여 너비 (`max-width: 1800px` 내) | 전사 본문 독립 스크롤 |
@@ -19,27 +19,28 @@
 - **공유 줄 상자**: `.seg-content`는 `line-height: calc(var(--reading-size) * 1.78)`을 계산 길이로 상속해 영한 대조 시 한국어와 원문 줄 높이가 어긋나지 않는다.
 - **대조 비율**: 영한 대조는 `1.08fr 1fr`, 열 간격 `2.25rem` (`36px`), 중앙 세로 괘선 없음. `1280px` 이하에서는 1열 적층(`row-gap: 8px`).
 - **단독 행장**: 한국어 / 원문 단독 모드는 `.transcript-inner`를 `620px`로 제한한다.
-- **타임스탬프·책갈피 열**: `--seg-ts-col: calc(var(--reading-size) * 5.2)`, 타임스탬프 왼쪽에 1.5px 스트로크 인라인 SVG 책갈피 버튼(`.seg-bm`, 미저장=외곽선 / 저장=채움 테라코타) 배치. `localStorage`에 문서별로 저장하며, 상단바 책갈피 필터 버튼(`#bookmark-filter`)으로 저장된 구간만 모아 볼 수 있다. 타임스탬프는 산스 `tabular-nums`로 어떤 배율에서도 한 줄로 유지된다.
+- **타임스탬프·책갈피 열**: `--seg-ts-col: calc(var(--reading-size) * 5.2)`, 타임스탬프 왼쪽에 1.5px 스트로크 인라인 SVG 책갈피 버튼(`.seg-bm`, 미저장=외곽선 / 저장=채움 흑연) 배치. `localStorage`에 문서별로 저장하며, 상단바 책갈피 필터 버튼(`#bookmark-filter`)으로 저장된 구간만 모아 볼 수 있다. 타임스탬프는 산스 `tabular-nums`로 어떤 배율에서도 한 줄로 유지된다.
 - **폰트**: 외부 CDN·base64 임베드 0바이트. 로컬 `Pretendard Variable`, `Pretendard`, `Apple SD Gothic Neo`, `Noto Sans KR`, `Malgun Gothic` 순으로 폴백한다.
 - `word-break: keep-all`을 본문과 제목에 적용한다.
 
 ## 색과 대비 (WCAG AA+)
 
-라이트는 웜 페이퍼, 다크는 웜 차콜. 강조색은 산화철 테라코타 **하나만** 쓴다.
+라이트는 푸른기와 노란기를 모두 덜어낸 코튼 화이트·소프트 스톤, 다크는 매트 차콜. UI 강조는 부드러운 흑연(`#222220` / `#EAEAE6`) 하나로 통일하고, 검색어 하이라이트만 옅은 버터 형광펜을 쓴다.
 
 | 토큰 | 라이트 | 다크 | 용도 |
 |---|---|---|---|
-| `--bg` | `#F4F1EA` | `#111110` | 앱 셸·상단바 바탕 |
-| `--surface` | `#FCFBF8` | `#1C1A18` | 3개 패널 표면 |
-| `--surface-elevated` | `#FFFFFF` | `#272420` | 활성 탭·스킵 링크 상승 표면 |
-| `--surface-muted` | `#EFECE4` | `#23211E` | 컨트롤 트랙·호버·오디오 도크 |
-| `--border` | `rgba(28,25,23,0.10)` | `rgba(245,242,235,0.12)` | 패널·구분선 헤어라인 |
-| `--border-strong` | `#8B857D` | `#77736C` | 입력창·고스트 버튼 테두리 (비텍스트 3:1+) |
-| `--text` | `#1C1917` | `#ECE8E1` | 본문·제목·주 화자 (14:1+) |
-| `--text-secondary` | `#57534E` | `#B8B2A7` | 원문 병기·보조 화자 (7:1+) |
-| `--text-muted` | `#6B645D` | `#9A9389` | 타임스탬프·메타 (4.7:1+ AA 통과) |
-| `--accent` | `#9C4A1E` | `#D98A5F` | 현재 위치 전용 액센트 (5:1+) |
-| `--mark-bg` / `--mark-bg-current` | `#F2E9D8` / `#E8D9BA` | `#3A342B` / `#463D2F` | 검색 하이라이트 (샌드·잉크 계열, 주황 금지) |
+| `--bg` | `#F4F4F1` | `#111110` | 앱 셸·상단바 바탕 |
+| `--surface` | `#FDFDFC` | `#1A1A19` | 3개 패널 표면 (코튼 화이트) |
+| `--surface-elevated` | `#FFFFFF` | `#252523` | 활성 탭·스킵 링크 상승 표면 |
+| `--surface-muted` | `#EFEFEB` | `#222220` | 컨트롤 트랙·호버·오디오 도크 |
+| `--border` | `rgba(28,28,26,0.09)` | `rgba(242,242,238,0.10)` | 패널·구분선 헤어라인 |
+| `--border-strong` | `#8C8B86` | `#777671` | 입력창·고스트 버튼 테두리 (비텍스트 3:1+) |
+| `--text` | `#191918` | `#F1F1EE` | 제목·주 화자·활성 탭 (16:1+) |
+| `--text-body` | `#2B2B29` | `#DFDFDC` | 장문 전사 본문 (13:1+, 눈부심 완화) |
+| `--text-secondary` | `#575652` | `#ADACA7` | 원문 병기·보조 화자 (7:1+) |
+| `--text-muted` | `#6C6B66` | `#93928D` | 타임스탬프·메타 (4.8:1+ AA 통과) |
+| `--accent` | `#222220` | `#EAEAE6` | 현재 위치·책갈피·재생 중 전용 강조 (15:1+) |
+| `--mark-bg` / `--mark-bg-current` | `#FBF1C7` / `#F5DE8C` | `#3A341C` / `#544920` | 검색 하이라이트 (옅은 버터 형광펜, 8:1+) |
 
 ### 액센트 절제 규칙
 
@@ -55,12 +56,12 @@
 
 ## 미디어 플레이어 계약
 
-1. **초기 로드(S0)**: 네트워크 요청 0회, iframe / `<audio>` 0개. 썸네일은 base64 데이터 URI로 내장한다.
+1. **초기 로드(S0)**: 네트워크 요청 0회, 썸네일 이미지 / iframe / `<audio>` 0개. 좌상단은 컴팩트 플레이어 바(`.video-bar`)만 표시해 자극적인 유튜브 썸네일 없이 목차 공간을 넓게 확보한다. (S3 공유용 `og:image` 메타는 별도로 유지한다.)
 2. **타임스탬프·목차 클릭(미마운트 S0)**: 해당 세그먼트를 `.is-selected`로 선택하고 시간·챕터·외부 링크만 갱신한다. 자동 마운트·자동 재생하지 않는다.
-3. **명시적 재생(썸네일 또는 `재생` 버튼)**:
-   - YouTube: `referrerPolicy="strict-origin-when-cross-origin"`을 먼저 지정하고 `autoplay=1&mute=1&start={sec}&rel=0&playsinline=1&enablejsapi=1`로 iframe을 마운트한다.
-   - Audio(팟캐스트): 썸네일 아래 `.audio-dock`에 `<audio controls muted playsinline>`을 마운트하고 `selectedSec`에서 무음 재생을 시작한다.
-   - External(임베드·오디오 URL 없음): 새 탭으로 원본 플랫폼을 연다.
+3. **명시적 재생(`영상 재생` / `오디오 재생` 버튼)**:
+   - YouTube: `#video-stage`를 펼치고 `referrerPolicy="strict-origin-when-cross-origin"`을 먼저 지정한 뒤 `autoplay=1&mute=1&start={sec}&rel=0&playsinline=1&enablejsapi=1`로 iframe을 마운트한다. 이후 `접기` / `영상 보기` 버튼으로 오디오 재생을 끊지 않고 16:9 화면만 접거나 다시 열 수 있다.
+   - Audio(팟캐스트): `#audio-dock`에 `<audio controls muted playsinline>`을 마운트하고 `selectedSec`에서 무음 재생을 시작한다.
+   - External(임베드·오디오 URL 없음): 인라인 재생 버튼을 숨기고 외부 플랫폼 링크만 표시한다.
 4. **마운트 후 일시정지 상태 탐색**:
    - YouTube는 `cueVideoById` + `keepPausedUntil` 가드로 버퍼링 자동 재개를 막는다.
    - Audio는 `audio.currentTime = sec`만 바꾸고 `play()`를 호출하지 않는다.

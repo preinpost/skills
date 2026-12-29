@@ -1,22 +1,22 @@
 ---
 name: ko-video-html
 description: Turn a YouTube video, interview, talk, or podcast episode into a complete bilingual Korean/original transcript packaged as one self-contained, editorial-grade HTML viewer for team sharing, with inline click-to-play YouTube/audio playback, synced chapters, visible-language search, and mobile alignment. Use when the user asks to transcribe/translate a YouTube video or podcast into Korean HTML, e.g. "유튜브 영상 번역 HTML로 만들어줘", "팟캐스트 전사 HTML", "영상 스크립트 한국어 문서로 정리해줘", "유튜브 인터뷰 전체 번역해서 공유용 HTML로", "팟캐스트 에피소드 영한 대조 HTML".
-compatibility: Python 3.9+, yt-dlp (YouTube), sips or ffmpeg (thumbnail resize), node (optional JS check), rclone with article-translate remote (optional, for S3 sharing).
+compatibility: Python 3.9+, yt-dlp (YouTube), node (optional JS check), rclone with article-translate remote (optional, for S3 sharing).
 ---
 
 # 유튜브·팟캐스트 → 영한 대조 한국어 전사 단일 HTML
 
 ```text
 PROCEDURE ko_video_html(URL_OR_SOURCE):
-    REQUIRE: Python 3.9+, yt-dlp (YouTube), sips 또는 ffmpeg (썸네일 리사이즈),
+    REQUIRE: Python 3.9+, yt-dlp (YouTube),
              node (선택, JS 문법 검증), rclone remote "article-translate" (선택, S3 공유)
     OUTPUT:  <slug>-ko.html
-        # 웜 페이퍼·차콜 3패널 에디토리얼 뷰어([영상/오디오 + 목차] | [전사 본문])
+        # 코튼 화이트·흑연 3패널 에디토리얼 뷰어([컴팩트 플레이어 바 + 목차] | [전사 본문])
         # 영한 대조(1.08fr:1fr) / 한국어(620px) / 원문(620px, EN UI 자동 전환)
-        # 클릭 시 무음 인라인 재생(YouTube iframe / <audio>), 일시정지 시점 이동 시 자동재생 금지
+        # 초기 썸네일 숨김(컴팩트 바), `영상 재생` 클릭 시 16:9 YouTube iframe 펼침·접기 / <audio> 마운트, 일시정지 시점 이동 시 자동재생 금지
         # 보이는 언어 한정 검색(n/N 이동, IME 안전), 세그먼트 로컬 책갈피(localStorage, 책갈피만 보기 필터), 본문 전용 7단계 글자 크기(--reading-size),
         # 다크 모드, 자동추적(수동 스크롤 즉시 해제), 리사이저(마우스+키보드), 인쇄 라이트 초기화,
-        # 썸네일 base64 내장(초기 로드 외부 요청 0회), 웹폰트·이모지·엠대시 0건
+        # 초기 로드 외부 요청 0회(S3 공유 시에만 og:image 메타 포함), 웹폰트·이모지·엠대시 0건
 
     # ── 0. 준비 ─────────────────────────────────────────
     SKILL ← directory containing this SKILL.md
@@ -93,12 +93,12 @@ PROCEDURE ko_video_html(URL_OR_SOURCE):
 
     # ── 3. 단일 HTML 빌드 ────────────────────────────────
     python3 $SKILL/scripts/build.py transcript.json
-        --thumb thumb.jpg --out <slug>-ko.html
+        --out <slug>-ko.html
         [--export-md .]        # 사용자가 마크다운 전사본도 원할 때만
         # media.type 자동 분기:
-        #   youtube  → 썸네일 파사드 + 클릭 시 무음 YouTube iframe + cueVideoById
-        #   audio    → 썸네일 커버 + 클릭 시 .audio-dock <audio controls muted>
-        #   external → 썸네일 커버 + 외부 플랫폼 링크 (재생·자동추적 버튼 자동 숨김)
+        #   youtube  → 기본 컴팩트 바(썸네일 숨김) + `영상 재생` 클릭 시 16:9 무음 YouTube iframe 펼침·접기 + cueVideoById
+        #   audio    → 기본 컴팩트 바 + `오디오 재생` 클릭 시 .audio-dock <audio controls muted>
+        #   external → 컴팩트 상태 바 + 외부 플랫폼 링크 (재생·자동추적 버튼 자동 숨김)
 
     # ── 4. 검증 ──────────────────────────────────────────
     REPEAT python3 $SKILL/scripts/check.py <slug>-ko.html; fix
@@ -126,7 +126,7 @@ PROCEDURE ko_video_html(URL_OR_SOURCE):
     FILE ← <slug>-ko.html
     BASE ← https://s3.preinpost.in/public/article-translate
     python3 $SKILL/scripts/build.py transcript.json
-        --thumb thumb.jpg --og-base "$BASE" --out "$FILE"
+        --og-base "$BASE" --out "$FILE"
     python3 $SKILL/scripts/check.py "$FILE" --s3
         # og:type, og:title, og:description, og:url, og:image, twitter:card 검증
 
@@ -145,7 +145,7 @@ INVARIANTS:
     ✗ 초기 DOM에 <iframe> 또는 <audio> 미리 마운트 (S0 네트워크 0회 원칙 위반)
     ✗ 타임스탬프·목차 클릭 시 미마운트 자동 마운트 또는 일시정지 상태 강제 자동 재생
     ✗ YouTube 인라인 재생 시 mute=1 생략 또는 외부 링크에 &t={sec}s(&t=0s 포함) 누락
-    ✗ 썸네일을 외부 URL로 남기거나 외부 웹폰트 CDN·base64 폰트 임베드 추가
+    ✗ 초기 DOM에 유튜브 썸네일 <img>·외부 이미지·외부 웹폰트 CDN·base64 폰트 임베드 추가
     ✗ 승인 없이 S3 업로드 / 확인 없이 기존 파일 덮어쓰기
 
 FILES:

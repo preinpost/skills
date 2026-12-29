@@ -8,31 +8,32 @@
     :root {
       color-scheme: light;
 
-      --bg: #F4F1EA;
-      --surface: #FCFBF8;
+      --bg: #F4F4F1;
+      --surface: #FDFDFC;
       --surface-elevated: #FFFFFF;
-      --surface-muted: #EFECE4;
+      --surface-muted: #EFEFEB;
 
-      --border: rgba(28, 25, 23, 0.10);
-      --border-strong: #8B857D;
-      --media-frame: rgba(28, 25, 23, 0.16);
+      --border: rgba(28, 28, 26, 0.09);
+      --border-strong: #8C8B86;
+      --media-frame: rgba(28, 28, 26, 0.14);
 
-      --text: #1C1917;
-      --text-secondary: #57534E;
-      --text-muted: #6B645D;
+      --text: #191918;
+      --text-body: #2B2B29;
+      --text-secondary: #575652;
+      --text-muted: #6C6B66;
 
-      --accent: #9C4A1E;
-      --playing-bg: rgba(156, 74, 30, 0.055);
-      --mark-bg: #F2E9D8;
-      --mark-bg-current: #E8D9BA;
-      --mark-line: rgba(28, 25, 23, 0.72);
-      --mark-text: #1C1917;
+      --accent: #222220;
+      --playing-bg: rgba(34, 34, 32, 0.04);
+      --mark-bg: #FBF1C7;
+      --mark-bg-current: #F5DE8C;
+      --mark-line: rgba(34, 34, 32, 0.22);
+      --mark-text: #191918;
 
       --radius-panel: 10px;
       --radius-control: 7px;
       --radius-chip: 4px;
-      --elev-panel: 0 1px 2px rgba(28, 25, 23, 0.04);
-      --elev-control: 0 1px 2px rgba(28, 25, 23, 0.06);
+      --elev-panel: 0 1px 2px rgba(28, 28, 26, 0.03);
+      --elev-control: 0 1px 2px rgba(28, 28, 26, 0.06);
 
       --font-sans: "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic",
                    system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -55,26 +56,27 @@
       color-scheme: dark;
 
       --bg: #111110;
-      --surface: #1C1A18;
-      --surface-elevated: #272420;
-      --surface-muted: #23211E;
+      --surface: #1A1A19;
+      --surface-elevated: #252523;
+      --surface-muted: #222220;
 
-      --border: rgba(245, 242, 235, 0.12);
-      --border-strong: #77736C;
-      --media-frame: rgba(245, 242, 235, 0.14);
+      --border: rgba(242, 242, 238, 0.10);
+      --border-strong: #777671;
+      --media-frame: rgba(242, 242, 238, 0.13);
 
-      --text: #ECE8E1;
-      --text-secondary: #B8B2A7;
-      --text-muted: #9A9389;
+      --text: #F1F1EE;
+      --text-body: #DFDFDC;
+      --text-secondary: #ADACA7;
+      --text-muted: #93928D;
 
-      --accent: #D98A5F;
-      --playing-bg: rgba(217, 138, 95, 0.085);
-      --mark-bg: #3A342B;
-      --mark-bg-current: #463D2F;
-      --mark-line: rgba(245, 242, 235, 0.72);
-      --mark-text: #ECE8E1;
+      --accent: #EAEAE6;
+      --playing-bg: rgba(234, 234, 230, 0.058);
+      --mark-bg: #3A341C;
+      --mark-bg-current: #544920;
+      --mark-line: rgba(245, 222, 140, 0.45);
+      --mark-text: #F7EBBA;
 
-      --elev-panel: inset 0 1px 0 rgba(245, 242, 235, 0.05);
+      --elev-panel: inset 0 1px 0 rgba(255, 255, 255, 0.04);
       --elev-control: inset 0 0 0 1px rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.25);
     }
 
@@ -401,8 +403,17 @@
       position: relative;
       width: 100%;
       aspect-ratio: 16 / 9;
-      background: #1C1917;
+      background: #191918;
       overflow: hidden;
+    }
+    .video-stage[hidden] { display: none; }
+    .video-stage.is-collapsed {
+      height: 0;
+      min-height: 0;
+      aspect-ratio: auto;
+      overflow: hidden;
+      visibility: hidden;
+      pointer-events: none;
     }
     .video-stage::after {
       content: "";
@@ -412,80 +423,6 @@
       pointer-events: none;
       z-index: 2;
     }
-
-    .video-facade {
-      position: relative;
-      display: block;
-      width: 100%;
-      height: 100%;
-      padding: 0;
-      border: 0;
-      background: #1C1917;
-      cursor: pointer;
-      color: #fff;
-      text-align: left;
-      text-decoration: none;
-    }
-    .video-facade.is-static { cursor: default; }
-
-    .video-thumb {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-      display: block;
-      filter: none;
-      transition: filter 240ms ease;
-    }
-    .video-facade:not(.is-static):hover .video-thumb { filter: brightness(0.86); }
-
-    .video-scrim {
-      position: absolute;
-      inset: 0;
-      background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0) 70%, rgba(0,0,0,0.34) 100%);
-      pointer-events: none;
-    }
-
-    .play-circle {
-      position: absolute;
-      top: 50%;
-      left: 50%;
-      transform: translate(-50%, -50%);
-      width: 54px;
-      height: 54px;
-      border-radius: 50%;
-      background: rgba(17, 17, 16, 0.72);
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
-      border: 1px solid rgba(255, 255, 255, 0.24);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      transition: transform 180ms ease, background 180ms ease;
-    }
-    .play-circle[hidden] { display: none; }
-    .video-facade:not(.is-static):hover .play-circle {
-      transform: translate(-50%, -50%) scale(1.06);
-      background: rgba(17, 17, 16, 0.88);
-    }
-    .play-circle svg { width: 18px; height: 18px; margin-left: 2px; fill: #fff; display: block; }
-
-    .video-duration {
-      position: absolute;
-      right: 10px;
-      bottom: 10px;
-      background: rgba(17, 17, 16, 0.66);
-      backdrop-filter: blur(6px);
-      -webkit-backdrop-filter: blur(6px);
-      color: #fff;
-      font-family: var(--font-sans);
-      font-variant-numeric: tabular-nums;
-      font-size: 0.7rem;
-      font-weight: 600;
-      padding: 2px 6px;
-      border-radius: var(--radius-chip);
-      pointer-events: none;
-    }
-    .video-duration:empty { display: none; }
 
     .video-stage iframe {
       position: absolute;
@@ -498,7 +435,6 @@
 
     .audio-dock {
       padding: 8px 12px;
-      border-top: 1px solid var(--border);
       background: var(--surface-muted);
     }
     .audio-dock[hidden] { display: none; }
@@ -510,12 +446,20 @@
 
     .video-bar {
       display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 11px 14px;
+      border-top: 0;
+      background: var(--surface);
+    }
+    .video-panel.is-expanded .video-bar { border-top: 1px solid var(--border); }
+
+    .video-bar-top {
+      display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 8px 12px;
-      border-top: 1px solid var(--border);
-      background: var(--surface);
+      min-width: 0;
     }
 
     .video-current-info {
@@ -545,11 +489,29 @@
       font-size: var(--fs-ui);
     }
 
+    .video-duration {
+      font-family: var(--font-sans);
+      font-variant-numeric: tabular-nums;
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+    .video-duration:empty { display: none; }
+
     .video-bar-actions {
       display: flex;
       align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .video-bar-controls {
+      display: flex;
+      align-items: center;
       gap: 4px;
-      flex-shrink: 0;
+      flex-wrap: wrap;
+      min-width: 0;
     }
 
     .mini-btn {
@@ -560,12 +522,13 @@
       background: transparent;
       color: var(--text-secondary);
       border-radius: var(--radius-control);
-      min-height: 36px;
+      min-height: 32px;
       padding: 0 8px;
       font: inherit;
       font-size: 0.75rem;
       font-weight: 600;
       cursor: pointer;
+      white-space: nowrap;
     }
     .mini-btn[hidden], .play-inline-btn[hidden], .yt-ext-link[hidden] { display: none; }
     .mini-btn:hover { background: var(--surface-muted); color: var(--text); }
@@ -575,11 +538,11 @@
       align-items: center;
       gap: 6px;
       background: transparent;
-      color: var(--text-secondary);
+      color: var(--text);
       border: 1px solid var(--border-strong);
       border-radius: calc(var(--radius-control) - 1px);
-      min-height: 36px;
-      padding: 0 12px;
+      min-height: 32px;
+      padding: 0 11px;
       font: inherit;
       font-size: 0.75rem;
       font-weight: 600;
@@ -593,7 +556,7 @@
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      min-height: 36px;
+      min-height: 32px;
       color: var(--text-muted);
       text-decoration: none;
       font-size: 0.75rem;
@@ -601,6 +564,7 @@
       padding: 0 6px;
       border-radius: var(--radius-control);
       white-space: nowrap;
+      flex-shrink: 0;
       opacity: 1;
     }
     .yt-ext-link:hover { color: var(--text); }
@@ -790,7 +754,7 @@
     }
     .segment.is-playing {
       background: var(--playing-bg);
-      box-shadow: inset 3px 0 0 var(--accent);
+      box-shadow: inset 2.5px 0 0 var(--accent);
       border-radius: 0 6px 6px 0;
     }
 
@@ -883,7 +847,7 @@
       word-break: keep-all;
       overflow-wrap: break-word;
     }
-    .seg-ko { font-size: 1em; letter-spacing: -0.01em; color: var(--text); }
+    .seg-ko { font-size: 1em; letter-spacing: -0.01em; color: var(--text-body); }
     .seg-en { font-size: 0.94em; letter-spacing: -0.005em; color: var(--text-secondary); padding: 0; border: 0; }
 
     /* View Modes */
@@ -898,7 +862,7 @@
     [data-mode="en"] .sp-ko,
     [data-mode="en"] .sp-paren { display: none !important; }
 
-    [data-mode="en"] .seg-en { font-size: 1em; color: var(--text); }
+    [data-mode="en"] .seg-en { font-size: 1em; color: var(--text-body); }
     [data-mode="ko"] .transcript-inner,
     [data-mode="en"] .transcript-inner { max-width: var(--content-single); }
 
@@ -957,14 +921,16 @@
     mark {
       background: var(--mark-bg);
       color: var(--mark-text);
-      box-shadow: inset 0 -1.5px 0 var(--mark-line);
-      border-radius: 0;
-      padding: 0;
+      border-radius: 2px;
+      padding: 0 2px;
     }
     mark.current {
       background: var(--mark-bg-current);
-      padding-left: 0.25em;
-      box-shadow: inset 0 -3px 0 var(--mark-line), inset 2px 0 0 var(--mark-line);
+      color: var(--mark-text);
+      box-shadow: 0 0 0 1px var(--mark-line);
+      border-radius: 3px;
+      padding: 0 3px;
+      font-weight: 600;
     }
 
     #empty-state {
@@ -1040,7 +1006,7 @@
     }
 
     @media (min-width: 641px) and (max-width: 920px) {
-      .video-stage { width: min(100%, calc(38vh * 16 / 9)); margin-inline: auto; }
+      .video-stage:not([hidden]):not(.is-collapsed) { width: min(100%, calc(38vh * 16 / 9)); margin-inline: auto; }
       .toc-panel { max-height: min(240px, 28vh); }
     }
     @media (min-width: 641px) {
@@ -1132,7 +1098,7 @@
     @media (max-width: 640px) {
       .topbar { padding: 10px 12px; }
       .audio-dock { padding: 8px 20px; }
-      .video-bar { padding: 8px 20px; min-height: 52px; }
+      .video-bar { padding: 12px 20px; }
       .play-inline-btn { min-height: 36px; padding: 0 13px; border-radius: 7px; border-color: var(--border-strong); }
       .toc-scroll { padding: 4px 12px 14px; }
       .toc-list .toc-link { padding: 10px 8px; }
@@ -1156,8 +1122,6 @@
     @media (prefers-reduced-motion: reduce) {
       html, .transcript-scroll, .toc-scroll { scroll-behavior: auto; }
       *, *::before, *::after { animation: none !important; transition: none !important; }
-      .video-facade:hover .video-thumb { filter: none; }
-      .video-facade:hover .play-circle { transform: translate(-50%, -50%); }
     }
 
     @media print {
@@ -1168,18 +1132,19 @@
         --surface: #FFFFFF;
         --surface-elevated: #FFFFFF;
         --surface-muted: #FFFFFF;
-        --border: rgba(28, 25, 23, 0.18);
-        --border-strong: #8B857D;
-        --media-frame: rgba(28, 25, 23, 0.16);
-        --text: #1C1917;
-        --text-secondary: #57534E;
-        --text-muted: #6B645D;
-        --accent: #8C3E06;
+        --border: rgba(28, 28, 26, 0.16);
+        --border-strong: #8C8B86;
+        --media-frame: rgba(28, 28, 26, 0.14);
+        --text: #191918;
+        --text-body: #2B2B29;
+        --text-secondary: #575652;
+        --text-muted: #6C6B66;
+        --accent: #222220;
         --playing-bg: transparent;
         --mark-bg: transparent;
         --mark-bg-current: transparent;
-        --mark-line: #57534E;
-        --mark-text: #1C1917;
+        --mark-line: #575652;
+        --mark-text: #191918;
         --elev-panel: none;
         --elev-control: none;
       }
@@ -1187,7 +1152,7 @@
         height: auto !important;
         overflow: visible !important;
         background: #FFFFFF !important;
-        color: #1C1917 !important;
+        color: #191918 !important;
       }
       .topbar, .left-col, .resizer, .skip-link, .search-nav, #search-clear, #search-prev, #search-next,
       #empty-state, #toc-toggle { display: none !important; }
@@ -1255,26 +1220,23 @@
     <div class="workspace" id="workspace">
       <div class="left-col">
         <section class="panel video-panel" id="video-panel" aria-label="{{MEDIA_PANEL_LABEL_KO}}">
-          <div class="video-stage" id="video-stage">
-            <button type="button" class="video-facade{{FACADE_EXTRA_CLASS}}" id="video-facade" aria-label="{{FACADE_ARIA_KO}}">
-              <img class="video-thumb" src="{{THUMB_DATA_URI}}" alt="{{THUMB_ALT_KO}}" />
-              <div class="video-scrim"></div>
-              <div class="play-circle" id="play-circle" aria-hidden="true"{{PLAY_CIRCLE_HIDDEN_ATTR}}>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z"/></svg>
-              </div>
-              <span class="video-duration">{{DURATION}}</span>
-            </button>
-          </div>
+          <div class="video-stage" id="video-stage" hidden></div>
           <div class="audio-dock" id="audio-dock" hidden></div>
           <div class="video-bar">
-            <div class="video-current-info">
-              <span class="time-pill" id="current-time">{{FIRST_TS}}</span>
-              <span class="current-ch-name" id="current-ch-name">{{FIRST_CH_KO}}</span>
+            <div class="video-bar-top">
+              <div class="video-current-info">
+                <span class="time-pill" id="current-time">{{FIRST_TS}}</span>
+                <span class="current-ch-name" id="current-ch-name">{{FIRST_CH_KO}}</span>
+              </div>
+              <span class="video-duration">{{DURATION}}</span>
             </div>
             <div class="video-bar-actions">
-              <button type="button" class="mini-btn" id="skip-back" aria-label="10초 뒤로" title="10초 뒤로" hidden>-10s</button>
-              <button type="button" class="mini-btn" id="skip-fwd" aria-label="10초 앞으로" title="10초 앞으로" hidden>+10s</button>
-              <button type="button" class="play-inline-btn" id="play-inline-btn" aria-label="이 화면에서 재생"{{PLAY_BTN_HIDDEN_ATTR}}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z"/></svg><span id="play-inline-text">재생</span></button>
+              <div class="video-bar-controls">
+                <button type="button" class="play-inline-btn" id="play-inline-btn" aria-label="{{PLAY_BTN_ARIA_KO}}"{{PLAY_BTN_HIDDEN_ATTR}}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z"/></svg><span id="play-inline-text">{{PLAY_BTN_TEXT_KO}}</span></button>
+                <button type="button" class="mini-btn" id="skip-back" aria-label="10초 뒤로" title="10초 뒤로" hidden>-10s</button>
+                <button type="button" class="mini-btn" id="skip-fwd" aria-label="10초 앞으로" title="10초 앞으로" hidden>+10s</button>
+                <button type="button" class="mini-btn" id="toggle-stage" aria-label="영상 숨기기" title="영상 숨기기" aria-expanded="true" hidden>접기</button>
+              </div>
               <a class="yt-ext-link" id="yt-ext-link" href="{{EXTERNAL_URL_INITIAL}}" target="_blank" rel="noopener noreferrer" aria-label="{{EXT_LINK_ARIA_KO}}" title="{{EXT_LINK_ARIA_KO}}"{{EXT_LINK_HIDDEN_ATTR}}>{{PLATFORM_LABEL}} <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M5 2.5H3a1 1 0 0 0-1 1V9a1 1 0 0 0 1 1h5.5a1 1 0 0 0 1-1V7M7 2h3v3M10 2L5.5 6.5"/></svg></a>
             </div>
           </div>
@@ -1350,14 +1312,13 @@
     const transcriptScroll = $("transcript-scroll");
     const videoPanel = $("video-panel");
     const videoStage = $("video-stage");
-    const videoFacade = $("video-facade");
-    const playCircle = $("play-circle");
     const audioDock = $("audio-dock");
     const currentTimeEl = $("current-time");
     const currentChNameEl = $("current-ch-name");
     const playInlineBtn = $("play-inline-btn");
     const skipBackBtn = $("skip-back");
     const skipFwdBtn = $("skip-fwd");
+    const toggleStageBtn = $("toggle-stage");
     const ytExtLink = $("yt-ext-link");
     const resizer = $("resizer");
     const workspace = $("workspace");
@@ -1404,7 +1365,10 @@
         fontInc: "본문 글자 크기 늘리기", fontIncTitle: "글자 크게",
         theme: "테마 전환", resizer: "좌우 패널 너비 조절",
         playHere: HAS_INLINE_PLAYER ? "이 화면에서 재생" : `${PLATFORM}에서 열기`,
-        play: "재생",
+        play: MEDIA_TYPE === "audio" ? "오디오 재생" : "영상 재생",
+        hideStage: "접기", hideStageAria: "영상 숨기기",
+        showStage: "영상 보기", showStageAria: "영상 다시 보기",
+        stageHidden: "영상 화면을 접었습니다", stageShown: "영상 화면을 다시 열었습니다",
         skipBack: "10초 뒤로", skipFwd: "10초 앞으로",
         extLink: `새 탭에서 ${PLATFORM} 열기`,
         iframeTitle: `${PLATFORM} 플레이어: ${CONFIG.titleKo}`,
@@ -1453,7 +1417,10 @@
         fontInc: "Increase transcript text size", fontIncTitle: "Increase text size",
         theme: "Toggle color theme", resizer: "Resize panels",
         playHere: HAS_INLINE_PLAYER ? "Play here" : `Open on ${PLATFORM}`,
-        play: "Play",
+        play: MEDIA_TYPE === "audio" ? "Play audio" : "Play video",
+        hideStage: "Hide", hideStageAria: "Hide video",
+        showStage: "Show video", showStageAria: "Show video",
+        stageHidden: "Video hidden", stageShown: "Video shown",
         skipBack: "Back 10 seconds", skipFwd: "Forward 10 seconds",
         extLink: `Open on ${PLATFORM} in a new tab`,
         iframeTitle: `${PLATFORM} player: ${CONFIG.titleEn}`,
@@ -1521,6 +1488,7 @@
     let selectedTs = currentTimeEl ? currentTimeEl.textContent : "00:00";
     let hasSelected = false;
     let tocExpanded = false;
+    let stageCollapsed = false;
 
     function chapterTitle(ch) {
       if (!ch) return "";
@@ -1532,8 +1500,16 @@
 
     function applyPlayLabels() {
       const label = (HAS_INLINE_PLAYER && hasSelected) ? t("playFrom", selectedTs) : t("playHere");
-      videoFacade.setAttribute("aria-label", label);
       if (playInlineBtn) playInlineBtn.setAttribute("aria-label", label);
+    }
+
+    function syncStageToggleLabel() {
+      if (!toggleStageBtn) return;
+      toggleStageBtn.textContent = t(stageCollapsed ? "showStage" : "hideStage");
+      const aria = t(stageCollapsed ? "showStageAria" : "hideStageAria");
+      toggleStageBtn.setAttribute("aria-label", aria);
+      toggleStageBtn.title = aria;
+      toggleStageBtn.setAttribute("aria-expanded", String(!stageCollapsed));
     }
 
     function applyModeLabels(mode) {
@@ -1573,6 +1549,7 @@
       themeBtn.setAttribute("aria-label", t("theme")); themeBtn.title = t("theme");
       resizer.setAttribute("aria-label", t("resizer")); resizer.title = t("resizer");
       $("play-inline-text").textContent = t("play");
+      syncStageToggleLabel();
       skipBackBtn.setAttribute("aria-label", t("skipBack")); skipBackBtn.title = t("skipBack");
       skipFwdBtn.setAttribute("aria-label", t("skipFwd")); skipFwdBtn.title = t("skipFwd");
       if (ytExtLink) {
@@ -1971,9 +1948,8 @@
       audioDock.innerHTML = "";
       audioDock.appendChild(audio);
       audioDock.hidden = false;
+      videoPanel.classList.add("is-expanded");
       audioEl = audio;
-      if (playCircle) playCircle.hidden = true;
-      videoFacade.classList.add("is-static");
       playInlineBtn.hidden = true;
       skipBackBtn.hidden = false;
       skipFwdBtn.hidden = false;
@@ -2040,10 +2016,13 @@
         iframe.src = buildEmbedSrc(s, true);
         videoStage.innerHTML = "";
         videoStage.appendChild(iframe);
+        videoStage.hidden = false;
+        setStageCollapsed(false);
         ytIframe = iframe;
         playInlineBtn.hidden = true;
         skipBackBtn.hidden = false;
         skipFwdBtn.hidden = false;
+        if (toggleStageBtn) toggleStageBtn.hidden = false;
         ensureYtApiScript();
         if (ytApiLoaded) attachYtApi();
         skipBackBtn.focus();
@@ -2054,10 +2033,18 @@
       ytPlayer.seekTo(s, true);
       ytPlayer.playVideo();
     }
-    videoFacade.addEventListener("click", () => {
-      if (MEDIA_TYPE === "audio" && playerMounted) return;
-      mountAndPlayFromSelection();
-    });
+    function setStageCollapsed(collapsed) {
+      stageCollapsed = collapsed;
+      videoStage.classList.toggle("is-collapsed", collapsed);
+      videoPanel.classList.toggle("is-expanded", !collapsed);
+      syncStageToggleLabel();
+    }
+    if (toggleStageBtn) {
+      toggleStageBtn.addEventListener("click", () => {
+        setStageCollapsed(!stageCollapsed);
+        announce(t(stageCollapsed ? "stageHidden" : "stageShown"));
+      });
+    }
     playInlineBtn.addEventListener("click", mountAndPlayFromSelection);
 
     function currentPlayerTime() {
