@@ -41,7 +41,14 @@ import {
   discoverRunningProxy,
   proxyRegistryPath,
 } from "../src/proxy.js";
-import { JetKvmSession, loginLocal, normalizeLedState } from "../src/session.js";
+import {
+  JetKvmSession,
+  formatFetchError,
+  isMacroTimeout,
+  loginLocal,
+  macroRunTimeoutMs,
+  normalizeLedState,
+} from "../src/session.js";
 import {
   H264AccessUnit,
   H264Depacketizer,
@@ -55,9 +62,12 @@ import {
   encodePng,
   nalsToAvccSample,
   resolveCropRect,
+  sampleThumb,
+  seqDiff,
   thumbDiffFraction,
 } from "../src/video.js";
 import { renderViewerHtml } from "../src/viewer.js";
+import { captureBudgetMs, waitForScreenChange } from "../src/wait.js";
 import WebSocket from "ws";
 import { encodePcmKeyframe } from "./h264-fixture.js";
 
@@ -356,23 +366,71 @@ describe("H264Depacketizer", () => {
     const idr = Buffer.from([0x65, 0xaa, 0xbb]);
     const pSlice = Buffer.from([0x41, 0x11, 0x22]);
 
-    assert.equal(dep.pushPacketUnit(sps, false, 100), null);
-    assert.equal(dep.pushPacketUnit(pps, false, 101), null);
-    const first = dep.pushPacketUnit(idr, true, 102);
-    assert.ok(first?.isKeyframe);
+    const keys = (units: H264AccessUnit[]) => units.map((u) => u.isKeyframe);
+    assert.deepEqual(dep.pushRtpPacket(sps, false, 100, 0), []);
+    assert.deepEqual(dep.pushRtpPacket(pps, false, 101, 0), []);
+    assert.deepEqual(keys(dep.pushRtpPacket(idr, true, 102, 0)), [true]);
 
-    // Jump seq 102 -> 105 (packets 103 & 104 lost!)
-    assert.equal(dep.pushPacketUnit(pSlice, true, 105), null);
+    // 103 and 104 do not arrive. That is a loss only once the reorder window has passed.
+    assert.deepEqual(dep.pushRtpPacket(pSlice, true, 105, 10), []);
+    assert.deepEqual(dep.pushRtpPacket(pSlice, true, 106, 20), []);
+    assert.deepEqual(dep.flushExpired(310), []);
+    assert.equal(losses, 0);
+    // The P-frames behind the gap are dropped so that the decoder isn't fed broken references.
+    assert.deepEqual(dep.flushExpired(311), []);
     assert.equal(losses, 1);
-
-    // Subsequent P-frame before IDR is also dropped so decoder isn't fed broken references
-    assert.equal(dep.pushPacketUnit(pSlice, true, 106), null);
+    // Too late: ignored, without asking for another keyframe.
+    assert.deepEqual(dep.pushRtpPacket(pSlice, true, 103, 312), []);
 
     // Next clean IDR recovers the stream
-    const recovered = dep.pushPacketUnit(idr, true, 107);
-    assert.ok(recovered?.isKeyframe);
-    const nextP = dep.pushPacketUnit(pSlice, true, 108);
-    assert.ok(nextP && !nextP.isKeyframe);
+    assert.deepEqual(keys(dep.pushRtpPacket(idr, true, 107, 320)), [true]);
+    assert.deepEqual(keys(dep.pushRtpPacket(pSlice, true, 108, 320)), [false]);
+    assert.equal(losses, 1);
+  });
+
+  it("puts reordered packets back in order, across the sequence wraparound", () => {
+    assert.deepEqual([seqDiff(1, 65535), seqDiff(65535, 1), seqDiff(5, 5), seqDiff(32768, 0)], [2, -2, 0, -32768]);
+    const sps = Buffer.from([0x67, 0x42, 0x00, 0x1f]);
+    const pps = Buffer.from([0x68, 0xce, 0x3c, 0x80]);
+    const fu = (flags: number, byte: number) => Buffer.from([0x7c, flags | 5, byte]);
+    const slice = Buffer.from([0x41, 0x11]);
+    const packets: Array<[Buffer, boolean]> = [
+      [sps, false], [pps, false], [fu(0x80, 1), false], [fu(0, 2), false], [fu(0, 3), false], [fu(0x40, 4), true], [slice, true],
+    ];
+    const start = 65533;
+    const run = (order: number[]) => {
+      let losses = 0;
+      const dep = new H264Depacketizer(() => losses++);
+      const perPush = order.map((i, n) => dep.pushRtpPacket(...packets[i], (start + i) & 0xffff, n));
+      return { losses, perPush, units: perPush.flat() };
+    };
+
+    const plain = run([0, 1, 2, 3, 4, 5, 6]);
+    assert.deepEqual(plain.perPush.map((u) => u.length), [0, 0, 0, 0, 0, 1, 1], "in order there is no delay");
+    assert.deepEqual(plain.units[0].nals, [Buffer.from([0x65, 1, 2, 3, 4])]);
+    for (const order of [[0, 1, 3, 2, 4, 5, 6], [0, 6, 5, 4, 3, 2, 1], [0, 2, 1, 1, 5, 4, 2, 3, 6, 0]]) {
+      const { losses, units } = run(order);
+      assert.deepEqual([losses, units], [0, plain.units], order.join(" "));
+    }
+    // One packet can complete two frames.
+    assert.equal(run([0, 1, 2, 3, 6, 5, 4]).perPush[6].length, 2);
+  });
+
+  it("reports one loss when the reorder buffer is full, and counts empty packets", () => {
+    let losses = 0;
+    const dep = new H264Depacketizer(() => losses++, { maxReorderPackets: 4 });
+    const slice = Buffer.from([0x41, 0x11]);
+    dep.pushRtpPacket(slice, true, 0, 0);
+    for (const seq of [2, 4, 5, 6]) dep.pushRtpPacket(slice, true, seq, 0);
+    assert.equal(losses, 0);
+    dep.pushRtpPacket(slice, true, 7, 0);
+    assert.equal(losses, 1);
+    dep.pushRtpPacket(slice, true, 3, 0);
+    // Padding without a payload still takes a number.
+    dep.pushRtpPacket(Buffer.alloc(0), false, 8, 0);
+    dep.pushRtpPacket(slice, true, 9, 0);
+    dep.flushExpired(10_000);
+    assert.equal(losses, 1);
   });
 
   it("encodes, decodes, and crops PNGs without ffmpeg", async () => {
@@ -446,6 +504,40 @@ describe("H264Depacketizer", () => {
     }
     assert.equal((await decodeAnnexBToThumb(base, 320, 180, "top-left")).length, 64 * 36);
     await assert.rejects(decodeAnnexBToThumb(base, 320, 180, "160x90+200+0"), /outside image bounds/);
+  });
+
+  it("notices thin console text on a 1080p screen, but not a cursor or noise", () => {
+    // 5x7 digits with strokes of one pixel, in 8x16 character cells.
+    const FONT = ["0e11131519110e", "040c040404040e", "0e11010204081f", "1f02040201110e", "02060a121f0202", "1f101e0101110e", "0608101e11110e", "1f010204080808", "0e11110e11110e", "0e11110f01020c"];
+    const console1080 = (lines: string[], ink: number, noise = 0) => (x: number, y: number) => {
+      const ch = lines[y >> 4]?.[x >> 3];
+      const [cx, cy] = [(x & 7) - 1, (y & 15) - 4];
+      const lit =
+        ch === "#" ||
+        (ch !== undefined && ch !== " " && cx >= 0 && cx < 5 && cy >= 0 && cy < 7 &&
+          ((parseInt(FONT[Number(ch)].slice(cy * 2, cy * 2 + 2), 16) >> (4 - cx)) & 1) === 1);
+      return (lit ? ink : 20) + (noise ? ((x * 7919 + y * 104729) % (2 * noise + 1)) - noise : 0);
+    };
+    const thumb = (lines: string[], ink: number, noise?: number) => {
+      const pixel = console1080(lines, ink, noise);
+      const luma = Uint8Array.from({ length: 1920 * 1080 }, (_, i) => pixel(i % 1920, Math.floor(i / 1920)));
+      return sampleThumb(luma, 1920, { x: 0, y: 0, w: 1920, h: 1080 });
+    };
+    const seq = Array.from({ length: 60 }, (_, i) => String(i + 1));
+    const blank = thumb([], 200);
+    const text = thumbDiffFraction(blank, thumb(seq, 200));
+    assert.ok(text >= 0.01, `seq 1 60: ${text}`);
+    assert.equal(thumbDiffFraction(blank, thumb([], 200)), 0);
+    assert.equal(thumbDiffFraction(blank, thumb([], 200, 8)), 0);
+    const cursor = thumbDiffFraction(blank, thumb(["", "", "#"], 200));
+    assert.ok(cursor < 0.002, `cursor: ${cursor}`);
+  });
+
+  it("samples a region smaller than the thumbnail", async () => {
+    const at = (left: number) => encodePcmKeyframe(64, 32, (x) => (x < 5 ? left : 40));
+    const a = await decodeAnnexBToThumb(at(40), 64, 32, "10x10+0+0");
+    assert.equal(a.length, 64 * 36);
+    assert.equal(thumbDiffFraction(a, await decodeAnnexBToThumb(at(90), 64, 32, "10x10+0+0")), 0.5);
   });
 
   it("reports a screen as settled only after a change and a quiet period", () => {
@@ -1218,6 +1310,57 @@ describe("Multiplexing proxy server & fan-out", () => {
     });
   });
 
+  it("takes a fresh baseline and ends a wait at its deadline", async () => {
+    assert.deepEqual([-5, 100, 2000, 60_000].map(captureBudgetMs), [250, 250, 2000, 10_000]);
+    await withProxy(async ({ mock, client }) => {
+      mock.state.video = { ready: true, width: 32, height: 16, fps: 30 };
+      const frame = encodePcmKeyframe(32, 16, () => 90);
+      const calls: Array<[number, boolean]> = [];
+      let stuck = false;
+      mock.session.captureKeyframe = async (timeoutMs = 0, fresh = false) => {
+        calls.push([timeoutMs, fresh]);
+        if (!stuck) return frame;
+        await new Promise((r) => setTimeout(r, timeoutMs));
+        throw new Error(`timed out (${timeoutMs}ms): waiting for H.264 keyframe (check HDMI signal)`);
+      };
+      const timed = async (match: RegExp, intervalMs = 100) => {
+        const t0 = Date.now();
+        await assert.rejects(client.wait({ waitMs: 600, intervalMs, threshold: 0.01 }), match);
+        return Date.now() - t0;
+      };
+
+      // Keyframes stop arriving after the baseline.
+      setTimeout(() => (stuck = true), 50);
+      let ms = await timed(/did not change by >=0.01 within 600ms; the last capture timed out/);
+      assert.ok(ms >= 590 && ms < 1300, `${ms}ms`);
+      assert.ok(calls.length >= 2 && calls.every(([budget, fresh]) => fresh && budget <= 600), JSON.stringify(calls));
+
+      // Not even a baseline arrives.
+      ms = await timed(/timed out \(\d+ms\): waiting for H.264 keyframe/);
+      assert.ok(ms < 1300, `${ms}ms`);
+
+      // The interval does not outlast the deadline either.
+      stuck = false;
+      ms = await timed(/did not change/, 5000);
+      assert.ok(ms < 1300, `${ms}ms`);
+    });
+  });
+
+  it("does not take a lost session for an unchanged screen", async () => {
+    let n = 0;
+    const session = {
+      rpc: async <T>() => null as T,
+      captureKeyframe: async () => {
+        if (n++ > 0) throw new Error("session disconnected: ICE state: failed");
+        return encodePcmKeyframe(32, 16, () => 90);
+      },
+    };
+    await assert.rejects(
+      waitForScreenChange(session, { ready: true, width: 32, height: 16, fps: 30 }, { waitMs: 50, intervalMs: 50, threshold: 0.01, settleMs: 0 }),
+      /session disconnected/,
+    );
+  });
+
   it("records upstream video to a file", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "jetkvm-proxy-rec-"));
     try {
@@ -1545,6 +1688,77 @@ describe("JetKvmSession HID protocol", () => {
     const closed = assert.rejects(b.session.sendTypeText("x"), /session closed/);
     await b.session.close();
     await closed;
+  });
+
+  it("cancels a macro without a completion report, and lets the next one run", async () => {
+    // Bounded by the chunk itself, and an explicit limit is a minimum.
+    assert.equal(macroRunTimeoutMs(steps(128)), 128 * 21 + 10_000);
+    assert.equal(macroRunTimeoutMs(steps(4), 5000), 5084);
+    assert.equal(macroRunTimeoutMs(steps(4), 60_000), 60_000);
+
+    const { session, sent, tick, receive } = fakeSession();
+    const { mock } = await import("node:test");
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const lost = assert.rejects(session.sendMacro(steps(4), true, 5000), isMacroTimeout);
+      mock.timers.tick(5083);
+      await tick();
+      assert.equal(sent.length, 1);
+      mock.timers.tick(1);
+      await lost;
+      assert.deepEqual([...sent[1]], [0x08]);
+      const next = session.sendMacro(steps(1));
+      await receive(0x34, 0, sent[0][1]); // the late report of the first run
+      await receive(0x34, 0, sent[2][1]);
+      await next;
+      assert.equal(sent.length, 3);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  it("releases held video packets on a still screen, and names a lost session", async () => {
+    const { session, internals } = fakeSession();
+    const video = internals as unknown as {
+      videoTransceiver: unknown;
+      pc: unknown;
+      depacketizer: H264Depacketizer;
+      reorderTimer: unknown;
+      startReorderTimer(): void;
+    };
+    let plis = 0;
+    video.videoTransceiver = { receiver: { sendRtcpPLI: async () => void plis++ } };
+    video.pc = { iceConnectionState: "completed", connectionState: "connected", close() {} };
+    video.startReorderTimer();
+    const idr = Buffer.from([0x65, 0xaa]);
+    const packets: Array<[Buffer, boolean, number]> = [
+      [Buffer.from([0x67, 0x42, 0x00, 0x1f]), false, 0],
+      [Buffer.from([0x68, 0xce, 0x3c, 0x80]), false, 1],
+      [idr, true, 3], // 2 is lost
+      [idr, true, 4],
+    ];
+    const frame = session.captureKeyframe(5000, true);
+    for (const p of packets) assert.deepEqual(video.depacketizer.pushRtpPacket(...p), []);
+    assert.deepEqual((await frame).subarray(-2), idr);
+    assert.ok(plis >= 2);
+
+    await assert.rejects(session.captureKeyframe(20, true), /timed out \(20ms\): waiting for H.264 keyframe \(check HDMI/);
+    video.pc = { iceConnectionState: "disconnected", connectionState: "disconnected", close() {} };
+    await assert.rejects(session.captureKeyframe(20, true), /^Error: WebRTC session disconnected while waiting for keyframe$/);
+    await session.close();
+    assert.equal(video.reorderTimer, null);
+  });
+
+  it("shows why fetch failed", async () => {
+    const err = await fetch("http://127.0.0.1:1/").catch((e: unknown) => e);
+    assert.match(formatFetchError(err), /^fetch failed \(.+\)$/);
+    const cause = Object.assign(new Error("connect ECONNREFUSED 10.0.0.1:80"), { code: "ECONNREFUSED" });
+    assert.equal(formatFetchError(new TypeError("fetch failed", { cause })), "fetch failed (connect ECONNREFUSED 10.0.0.1:80)");
+    const closed = Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" });
+    assert.equal(formatFetchError(new TypeError("fetch failed", { cause: closed })), "fetch failed (UND_ERR_SOCKET: other side closed)");
+    const multi = Object.assign(new AggregateError([cause]), { code: "ECONNREFUSED" });
+    assert.equal(formatFetchError(new TypeError("fetch failed", { cause: multi })), "fetch failed (connect ECONNREFUSED 10.0.0.1:80)");
+    assert.equal(formatFetchError(new Error("plain")), "plain");
   });
 
   it("encodes relative mouse and wheel, and tracks LED state", async () => {

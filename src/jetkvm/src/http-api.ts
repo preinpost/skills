@@ -4,7 +4,7 @@ import http from "node:http";
 import https from "node:https";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expandHomePath } from "./profiles.js";
-import { normalizeBaseUrl } from "./session.js";
+import { formatFetchError, normalizeBaseUrl } from "./session.js";
 
 /** JetKVM Mini rejects larger `POST /api/rpc` bodies. */
 export const MINI_API_MAX_BODY_BYTES = 64 * 1024;
@@ -213,10 +213,8 @@ export class JetKvmHttpApiClient {
       });
       return { res, data: Buffer.from(await res.arrayBuffer()) };
     } catch (err: unknown) {
-      const { name, message, cause } = err as Error;
-      if (name === "TimeoutError") throw new Error(`${label} timed out after ${timeoutMs} ms`);
-      const reason = cause instanceof Error && cause.message ? cause.message : message;
-      throw new Error(this.#redact(`${label} request failed: ${reason}`));
+      if ((err as Error).name === "TimeoutError") throw new Error(`${label} timed out after ${timeoutMs} ms`);
+      throw new Error(this.#redact(`${label} request failed: ${formatFetchError(err)}`));
     }
   }
 

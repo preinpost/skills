@@ -15,7 +15,7 @@ import { JetKvmHttpApiClient, readTokenFromEnv } from "./http-api.js";
 import { rgbToLuma } from "./optical.js";
 import { DeviceProfile, expandHomePath, loadProfileStore, resolveDeviceKey } from "./profiles.js";
 import { ProxyClient, RelativeMouseAction, discoverRunningProxy } from "./proxy.js";
-import { JetKvmSession, VideoState, normalizeBaseUrl } from "./session.js";
+import { JetKvmSession, VideoState, formatFetchError, normalizeBaseUrl } from "./session.js";
 import { SPEED_PROFILES, SpeedConfig, normalizeSpeedProfile } from "./transfer.js";
 import { decodePng } from "./video.js";
 
@@ -32,7 +32,7 @@ export function asUsage<T>(fn: () => T): T {
 }
 
 export function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  return formatFetchError(err);
 }
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -395,7 +395,8 @@ export interface PointerAction {
 /** Input and capture over either a running proxy or a direct WebRTC session. */
 export interface Kvm extends RpcCaller {
   readonly viaProxy: boolean;
-  macro(steps: MacroStep[], isPaste: boolean, label: string): Promise<void>;
+  /** `timeoutMs` is a minimum per run (default: --timeout if given, else by the length of the run). */
+  macro(steps: MacroStep[], isPaste: boolean, label: string, timeoutMs?: number): Promise<void>;
   typeText(text: string, delayMs: number): Promise<void>;
   pointer(actions: PointerAction[]): Promise<void>;
   relMouse(actions: RelativeMouseAction[]): Promise<void>;
@@ -407,13 +408,15 @@ export interface Kvm extends RpcCaller {
 /** Reports without a reply need a moment to leave before the session closes. */
 const FLUSH_MS = 60;
 
+const givenTimeoutMs = (g: Globals): number | undefined => (g.timeoutSet ? g.timeoutMs : undefined);
+
 function proxyKvm(proxy: ProxyClient, g: Globals): Kvm {
   const total = (actions: Array<{ delayMs?: number }>) =>
     g.timeoutMs + actions.reduce((acc, a) => acc + (a.delayMs ?? 0) + 5, 0);
   return {
     viaProxy: true,
     rpc: (method, params, timeoutMs) => proxy.rpc(method, params, timeoutMs),
-    macro: (steps, isPaste, label) => proxy.sendMacro(steps, isPaste, g.timeoutMs, label),
+    macro: (steps, isPaste, label, timeoutMs = givenTimeoutMs(g)) => proxy.sendMacro(steps, isPaste, timeoutMs, label),
     typeText: (text, delayMs) => proxy.sendTypeText(text, { delayMs, timeoutMs: g.timeoutMs }),
     pointer: (actions) => proxy.sendPointerActions(actions, total(actions)),
     relMouse: (actions) => proxy.sendRelativeMouseActions(actions, total(actions)),
@@ -430,7 +433,7 @@ function directKvm(session: JetKvmSession, g: Globals): Kvm {
   return {
     viaProxy: false,
     rpc: (method, params, timeoutMs) => session.rpc(method, params, timeoutMs),
-    macro: (steps, isPaste) => session.sendMacro(steps, isPaste, g.timeoutMs),
+    macro: (steps, isPaste, _label, timeoutMs = givenTimeoutMs(g)) => session.sendMacro(steps, isPaste, timeoutMs),
     typeText: (text, delayMs) => session.sendTypeText(text, { delayMs, timeoutMs: g.timeoutMs }),
     async pointer(actions) {
       for (const a of actions) {
@@ -579,8 +582,15 @@ export function assertTypable(lines: string[], layout: Layout): void {
 }
 
 /** Type a command line and press Enter. */
-export async function typeLine(kvm: Kvm, line: string, layout: Layout, speed: SpeedConfig, label: string): Promise<void> {
-  await kvm.macro(speedSteps(`${line}\n`, layout, speed), true, label);
+export async function typeLine(
+  kvm: Kvm,
+  line: string,
+  layout: Layout,
+  speed: SpeedConfig,
+  label: string,
+  timeoutMs?: number,
+): Promise<void> {
+  await kvm.macro(speedSteps(`${line}\n`, layout, speed), true, label, timeoutMs);
   await sleep(speed.chunkDelayMs);
 }
 

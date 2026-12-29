@@ -87,10 +87,28 @@ export function nalsToAvccSample(nals: Buffer[]): Buffer {
   return out;
 }
 
+/** Distance from sequence number `b` to `a` in -32768..32767, across the uint16 wraparound. */
+export function seqDiff(a: number, b: number): number {
+  return ((a - b) << 16) >> 16;
+}
+
+export interface ReorderOptions {
+  /** How long a packet may wait for the ones missing before it (default 300). */
+  reorderWindowMs?: number;
+  /** How many packets may wait at once (default 64). */
+  maxReorderPackets?: number;
+}
+
+interface PendingPacket {
+  payload: Buffer;
+  marker: boolean;
+  arrivedAt: number;
+}
+
 /**
  * Stateful RTP H.264 depacketizer supporting Single NAL (1-23), STAP-A (24), and FU-A (28).
  * Tracks the latest SPS/PPS and emits complete Access Units (both keyframes and delta frames)
- * as well as Annex-B keyframe buffers via pushPacket().
+ * as well as Annex-B keyframe buffers via pushPacket(). pushRtpPacket() also puts reordered packets in order.
  */
 export class H264Depacketizer {
   private sps: Buffer | null = null;
@@ -99,38 +117,90 @@ export class H264Depacketizer {
   private fuActive = false;
   private currentAuNals: Buffer[] = [];
   private currentAuHasIdr = false;
-  private lastSeq: number | null = null;
   private auCorrupt = false;
   private waitForIdr = false;
-  private onPacketLoss?: () => void;
+  private readonly onPacketLoss?: () => void;
 
-  constructor(onPacketLoss?: () => void) {
+  /** The next sequence number to process, or null before the first packet. */
+  private expectedSeq: number | null = null;
+  /** Packets that arrived ahead of a gap, by sequence number. */
+  private readonly pending = new Map<number, PendingPacket>();
+  private readonly reorderWindowMs: number;
+  private readonly maxReorderPackets: number;
+
+  constructor(onPacketLoss?: () => void, opts: ReorderOptions = {}) {
     this.onPacketLoss = onPacketLoss;
+    this.reorderWindowMs = opts.reorderWindowMs ?? 300;
+    this.maxReorderPackets = opts.maxReorderPackets ?? 64;
   }
 
-  /** Push one RTP payload and return a complete Access Unit on marker=true once SPS+PPS are known. */
-  pushPacketUnit(payload: Buffer, marker: boolean, seqNum?: number): H264AccessUnit | null {
-    if (payload.length === 0) return null;
+  /**
+   * Push one RTP packet in arrival order. The packet that is due is processed at once, with everything behind
+   * it that already arrived; one ahead of a gap is held until the gap closes or counts as lost. One packet can
+   * therefore complete several Access Units.
+   */
+  pushRtpPacket(payload: Buffer, marker: boolean, seqNum: number, nowMs = Date.now()): H264AccessUnit[] {
+    this.expectedSeq ??= seqNum;
+    // A duplicate, or a packet that arrived after its gap was given up. The loss was already reported.
+    if (seqDiff(seqNum, this.expectedSeq) < 0 || this.pending.has(seqNum)) return this.flushExpired(nowMs);
 
-    if (seqNum !== undefined) {
-      if (this.lastSeq !== null) {
-        const delta = (seqNum - this.lastSeq) & 0xffff;
-        if (delta === 0 || delta > 32768) {
-          // Duplicate or late out-of-order RTP packet.
-          return null;
-        }
-        if (delta > 1) {
-          // RTP packet loss detected: drop this access unit and wait for a clean IDR keyframe.
-          this.resetFu();
-          this.currentAuNals = [];
-          this.currentAuHasIdr = false;
-          this.auCorrupt = true;
-          this.waitForIdr = true;
-          this.onPacketLoss?.();
-        }
+    this.pending.set(seqNum, { payload, marker, arrivedAt: nowMs });
+    const out = this.drainInOrder();
+    out.push(...this.flushExpired(nowMs));
+    return out;
+  }
+
+  /**
+   * Give up on gaps that stayed open for longer than the reorder window, or that hold back too many packets,
+   * and process what is behind them. Call it regularly: on a still screen no further packet may arrive.
+   */
+  flushExpired(nowMs = Date.now()): H264AccessUnit[] {
+    const out: H264AccessUnit[] = [];
+    let lost = false;
+    while (this.pending.size > 0) {
+      let oldest = Infinity;
+      let nearest = Infinity;
+      for (const [seq, { arrivedAt }] of this.pending) {
+        oldest = Math.min(oldest, arrivedAt);
+        nearest = Math.min(nearest, seqDiff(seq, this.expectedSeq!));
       }
-      this.lastSeq = seqNum;
+      if (nowMs - oldest <= this.reorderWindowMs && this.pending.size <= this.maxReorderPackets) break;
+      this.expectedSeq = (this.expectedSeq! + nearest) & 0xffff;
+      this.dropDamagedUnit();
+      lost = true;
+      out.push(...this.drainInOrder());
     }
+    if (lost) this.onPacketLoss?.();
+    return out;
+  }
+
+  private drainInOrder(): H264AccessUnit[] {
+    const out: H264AccessUnit[] = [];
+    for (;;) {
+      const packet = this.pending.get(this.expectedSeq!);
+      if (!packet) return out;
+      this.pending.delete(this.expectedSeq!);
+      this.expectedSeq = (this.expectedSeq! + 1) & 0xffff;
+      const unit = this.pushPacketUnit(packet.payload, packet.marker);
+      if (unit) out.push(unit);
+    }
+  }
+
+  /** After a loss, drop the current access unit and wait for a clean IDR keyframe. */
+  private dropDamagedUnit(): void {
+    this.resetFu();
+    this.currentAuNals = [];
+    this.currentAuHasIdr = false;
+    this.auCorrupt = true;
+    this.waitForIdr = true;
+  }
+
+  /**
+   * Push one RTP payload that is known to be in order, and return a complete Access Unit on marker=true once
+   * SPS+PPS are known.
+   */
+  pushPacketUnit(payload: Buffer, marker: boolean): H264AccessUnit | null {
+    if (payload.length === 0) return null;
 
     const header = payload[0];
     const nalType = header & 0x1f;
@@ -572,12 +642,21 @@ export async function decodeAnnexBToLuma(
 const THUMB_WIDTH = 64;
 const THUMB_HEIGHT = 36;
 
-function sampleThumb(luma: Uint8Array, stride: number, rect: CropRect): Buffer {
+/** Each cell is the mean of all pixels it covers, so that thin text counts wherever its strokes fall. */
+export function sampleThumb(luma: Uint8Array, stride: number, rect: CropRect): Buffer {
   const out = Buffer.alloc(THUMB_WIDTH * THUMB_HEIGHT);
   for (let ty = 0; ty < THUMB_HEIGHT; ty++) {
-    const rowOff = (rect.y + Math.floor((ty * rect.h) / THUMB_HEIGHT)) * stride + rect.x;
+    const y0 = Math.floor((ty * rect.h) / THUMB_HEIGHT);
+    const y1 = Math.max(y0 + 1, Math.floor(((ty + 1) * rect.h) / THUMB_HEIGHT));
     for (let tx = 0; tx < THUMB_WIDTH; tx++) {
-      out[ty * THUMB_WIDTH + tx] = luma[rowOff + Math.floor((tx * rect.w) / THUMB_WIDTH)];
+      const x0 = Math.floor((tx * rect.w) / THUMB_WIDTH);
+      const x1 = Math.max(x0 + 1, Math.floor(((tx + 1) * rect.w) / THUMB_WIDTH));
+      let sum = 0;
+      for (let y = y0; y < y1; y++) {
+        const row = (rect.y + y) * stride + rect.x;
+        for (let x = x0; x < x1; x++) sum += luma[row + x];
+      }
+      out[ty * THUMB_WIDTH + tx] = Math.round(sum / ((x1 - x0) * (y1 - y0)));
     }
   }
   return out;
@@ -627,13 +706,19 @@ export async function decodeAnnexBToThumb(
   );
 }
 
-/** Returns fraction (0..1) of thumbnail pixels whose luma differs by more than 12. */
+/**
+ * A cell of a 1080p screen covers 30x30 pixels, of which thin or dim text fills only a few percent. At 12, dim
+ * 13px console text scrolls by unnoticed; at 6 it is seen, and noise averages out far below that.
+ */
+const THUMB_CELL_THRESHOLD = 6;
+
+/** Returns fraction (0..1) of thumbnail cells whose mean luma differs by more than THUMB_CELL_THRESHOLD. */
 export function thumbDiffFraction(a: Buffer, b: Buffer): number {
   const len = Math.min(a.length, b.length);
   if (len === 0) return 0;
   let changed = 0;
   for (let i = 0; i < len; i++) {
-    if (Math.abs(a[i] - b[i]) > 12) changed++;
+    if (Math.abs(a[i] - b[i]) > THUMB_CELL_THRESHOLD) changed++;
   }
   return changed / len;
 }

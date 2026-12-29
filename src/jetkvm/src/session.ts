@@ -55,8 +55,9 @@ export interface VideoState {
 export async function currentVideoState(
   client: { rpc<T>(method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<T> },
   fallback: VideoState,
+  timeoutMs = 5000,
 ): Promise<VideoState> {
-  const vs = await client.rpc<VideoState | null>("getVideoState", undefined, 5000).catch(() => null);
+  const vs = await client.rpc<VideoState | null>("getVideoState", undefined, timeoutMs).catch(() => null);
   return vs?.ready && vs.width > 0 && vs.height > 0 ? vs : fallback;
 }
 
@@ -148,6 +149,43 @@ export async function loginLocal(baseUrl: string, password: string, timeoutMs = 
   throw new Error("login succeeded but no authToken cookie was returned");
 }
 
+/** The message of an error, with the reason that fetch() hides in `cause` ("fetch failed" alone says nothing). */
+export function formatFetchError(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const cause = err.cause as { code?: unknown; message?: unknown; errors?: unknown } | null | undefined;
+  if (typeof cause !== "object" || cause === null) return err.message;
+  // When several addresses were tried, the cause is an AggregateError without a message.
+  const first = Array.isArray(cause.errors) ? (cause.errors[0] as { message?: unknown } | undefined) : undefined;
+  const detail = String(cause.message || first?.message || "");
+  const code = cause.code === undefined ? "" : String(cause.code);
+  const reason = !code || detail.includes(code) ? detail : [code, detail].filter(Boolean).join(": ");
+  return !reason || err.message.includes(reason) ? err.message : `${err.message} (${reason})`;
+}
+
+// A proxy passes errors on as text, so these are recognized by their message.
+const MACRO_WAIT_LABEL = "waiting for keyboard macro completion";
+const KEYFRAME_WAIT_LABEL = "waiting for H.264 keyframe";
+
+const isTimeoutOf = (err: unknown, label: string): boolean =>
+  err instanceof Error && err.message.startsWith("timed out (") && err.message.includes(label);
+
+/** The device did not confirm that a macro ended; its keys may have been typed all the same. */
+export const isMacroTimeout = (err: unknown): boolean => isTimeoutOf(err, MACRO_WAIT_LABEL);
+
+/** No keyframe arrived in time although the session is up. */
+export const isCaptureTimeout = (err: unknown): boolean => isTimeoutOf(err, KEYFRAME_WAIT_LABEL);
+
+/** The Mini adds up to about 10 ms to each step, and now and then its completion report gets lost. */
+const MACRO_STEP_OVERHEAD_MS = 20;
+const MACRO_MARGIN_MS = 5000;
+const DEFAULT_MACRO_MARGIN_MS = 10_000;
+
+/** How long to wait for one run of at most MAX_MACRO_STEPS. `timeoutMs` is a minimum. */
+export function macroRunTimeoutMs(steps: MacroStep[], timeoutMs?: number): number {
+  const typingMs = steps.reduce((acc, s) => acc + s.delayMs + MACRO_STEP_OVERHEAD_MS, 0);
+  return timeoutMs === undefined ? typingMs + DEFAULT_MACRO_MARGIN_MS : Math.max(timeoutMs, typingMs + MACRO_MARGIN_MS);
+}
+
 /** The Mini drops un-pasted text that does not fit its 4 KiB ring, so each such run is a single message. */
 const UNPASTED_RUN_BYTES = 4096;
 
@@ -202,6 +240,9 @@ interface PendingRpc {
   timer: NodeJS.Timeout;
 }
 
+/** How often held RTP packets are checked against the reorder window. */
+const REORDER_FLUSH_MS = 50;
+
 export class JetKvmSession {
   private ws: WebSocket | null = null;
   private pc: RTCPeerConnection | null = null;
@@ -227,6 +268,7 @@ export class JetKvmSession {
   private latestFrameAt = 0;
   private lastLossPliAt = 0;
   private keepaliveTimer: NodeJS.Timeout | null = null;
+  private reorderTimer: NodeJS.Timeout | null = null;
   private depacketizer = new H264Depacketizer(() => {
     const now = Date.now();
     if (now - this.lastLossPliAt >= 250) {
@@ -283,7 +325,7 @@ export class JetKvmSession {
         } catch (err) {
           lastErr = err;
           await session.closeInternal(false);
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = formatFetchError(err);
           // Do not retry auth failures or explicit HTTP rejections.
           if (/401|403|unauthorized|Invalid password|origin required/i.test(msg) || attempt === 2) {
             throw err;
@@ -457,6 +499,7 @@ export class JetKvmSession {
     });
 
     if (wantVideo) {
+      this.startReorderTimer();
       const transceiver = pc.addTransceiver("video", { direction: "recvonly" });
       this.videoTransceiver = transceiver;
       transceiver.onTrack.subscribe((track) => {
@@ -466,27 +509,9 @@ export class JetKvmSession {
           if (!this.videoSsrc && rtp.header.ssrc) {
             this.videoSsrc = rtp.header.ssrc;
           }
-          const au = this.depacketizer.pushPacketUnit(rtp.payload, rtp.header.marker, rtp.header.sequenceNumber);
-          if (au) {
-            for (const listener of this.videoListeners) {
-              try {
-                listener(au);
-              } catch {
-                // Isolate listener errors from video pipeline.
-              }
-            }
-            if (au.isKeyframe) {
-              this.latestFrame = au.annexB;
-              this.latestFrameAt = Date.now();
-              if (this.frameWaiters.size > 0) {
-                const waiters = [...this.frameWaiters];
-                this.frameWaiters.clear();
-                for (const waiter of waiters) {
-                  waiter.resolve(au.annexB);
-                }
-              }
-            }
-          }
+          this.emitUnits(
+            this.depacketizer.pushRtpPacket(rtp.payload, rtp.header.marker, rtp.header.sequenceNumber),
+          );
         });
       });
     }
@@ -586,6 +611,30 @@ export class JetKvmSession {
     }, 15_000);
     this.keepaliveTimer.unref?.();
     this.log("connected and hidrpc handshake complete");
+  }
+
+  /** On a still screen, the packet that would push out the last held ones may never come. */
+  private startReorderTimer(): void {
+    this.reorderTimer = setInterval(() => this.emitUnits(this.depacketizer.flushExpired()), REORDER_FLUSH_MS);
+    this.reorderTimer.unref?.();
+  }
+
+  private emitUnits(units: H264AccessUnit[]): void {
+    for (const au of units) {
+      for (const listener of this.videoListeners) {
+        try {
+          listener(au);
+        } catch {
+          // Isolate listener errors from video pipeline.
+        }
+      }
+      if (!au.isKeyframe) continue;
+      this.latestFrame = au.annexB;
+      this.latestFrameAt = Date.now();
+      const waiters = [...this.frameWaiters];
+      this.frameWaiters.clear();
+      for (const waiter of waiters) waiter.resolve(au.annexB);
+    }
   }
 
   private handleRpcMessage(data: string | Buffer): void {
@@ -712,7 +761,10 @@ export class JetKvmSession {
     return this.macroRunCounter;
   }
 
-  /** Send every payload of one run, then wait until the device reports that run as stopped. */
+  /**
+   * Send every payload of one run, then wait until the device reports that run as stopped. Without a report in
+   * time the run is cancelled, so that the next one does not collide with it.
+   */
   private async sendRun(run: number, payloads: Buffer[], timeoutMs: number, label: string): Promise<void> {
     // The device replaces a running macro with a new one, so overlapping runs would lose input.
     if (this.macroDoneWaiter) throw new Error("another keyboard macro is still running");
@@ -724,13 +776,25 @@ export class JetKvmSession {
     try {
       for (const payload of payloads) this.sendHid(payload);
       await this.withTimeout(done, timeoutMs, label);
-    } finally {
-      if (this.macroDoneWaiter === waiter) this.macroDoneWaiter = null;
+    } catch (err) {
+      // Still waiting means that it timed out: a cancel, disconnect or close has already taken the waiter.
+      if (this.macroDoneWaiter === waiter) {
+        this.macroDoneWaiter = null;
+        try {
+          this.sendHid(encodeCancelMacroReport());
+        } catch {
+          // The channel is gone, and the macro with it.
+        }
+      }
+      throw err;
     }
   }
 
-  /** A numeric `isPasteOrRun` is the run ID of the first chunk; a boolean picks the next free ID. */
-  async sendMacro(steps: MacroStep[], isPasteOrRun: boolean | number = true, timeoutMs = 30_000): Promise<void> {
+  /**
+   * A numeric `isPasteOrRun` is the run ID of the first chunk; a boolean picks the next free ID. `timeoutMs` is
+   * a minimum per chunk; without it the limit follows from the length of the chunk.
+   */
+  async sendMacro(steps: MacroStep[], isPasteOrRun: boolean | number = true, timeoutMs?: number): Promise<void> {
     if (typeof isPasteOrRun === "number") {
       if (!Number.isInteger(isPasteOrRun) || isPasteOrRun < 1 || isPasteOrRun > 255) {
         throw new RangeError(`Invalid macro run ID ${isPasteOrRun} (use 1..255)`);
@@ -739,10 +803,8 @@ export class JetKvmSession {
     }
     for (let i = 0; i < steps.length; i += MAX_MACRO_STEPS) {
       const chunk = steps.slice(i, i + MAX_MACRO_STEPS);
-      const chunkDurationMs = chunk.reduce((acc, s) => acc + s.delayMs, 0);
-      const waitMs = Math.max(timeoutMs, chunkDurationMs + 5000);
       const run = this.nextRunId();
-      await this.sendRun(run, [encodeMacroReport(chunk, run)], waitMs, "waiting for keyboard macro completion");
+      await this.sendRun(run, [encodeMacroReport(chunk, run)], macroRunTimeoutMs(chunk, timeoutMs), MACRO_WAIT_LABEL);
     }
   }
 
@@ -834,6 +896,12 @@ export class JetKvmSession {
     );
   }
 
+  /** Also false while ICE has lost the device but has not given up yet, which isConnected() does not show. */
+  private isPeerUp(): boolean {
+    const down = (state: string | undefined) => state === "disconnected" || state === "failed" || state === "closed";
+    return this.isConnected() && !down(this.pc?.iceConnectionState) && !down(this.pc?.connectionState);
+  }
+
   requestKeyframe(): void {
     if (!this.videoTransceiver || this.closed) return;
     const ssrc = this.videoSsrc || this.videoTrack?.ssrc || 1;
@@ -887,7 +955,12 @@ export class JetKvmSession {
     this.requestKeyframe();
     const pliTimer = setInterval(() => this.requestKeyframe(), 300);
     try {
-      return await this.withTimeout(framePromise, timeoutMs, "waiting for H.264 keyframe (check HDMI signal)");
+      return await this.withTimeout(framePromise, timeoutMs, `${KEYFRAME_WAIT_LABEL} (check HDMI signal)`);
+    } catch (err) {
+      if (isCaptureTimeout(err) && !this.isPeerUp()) {
+        throw new Error("WebRTC session disconnected while waiting for keyframe");
+      }
+      throw err;
     } finally {
       clearInterval(pliTimer);
       this.frameWaiters.delete(waiter);
@@ -929,6 +1002,10 @@ export class JetKvmSession {
     if (this.keepaliveTimer) {
       clearInterval(this.keepaliveTimer);
       this.keepaliveTimer = null;
+    }
+    if (this.reorderTimer) {
+      clearInterval(this.reorderTimer);
+      this.reorderTimer = null;
     }
     this.videoListeners.clear();
     this.disconnectListeners.clear();

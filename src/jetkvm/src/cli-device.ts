@@ -119,7 +119,8 @@ export async function cmdServe(g: Globals, args: string[]): Promise<void> {
 // ---------------------------------------------------------------------------
 
 export async function cmdInfo(g: Globals): Promise<void> {
-  const required = [
+  // The last three are missing on some firmware (0.5.26 has no getKeyboardTargetSystem).
+  const methods = [
     "getDeviceID",
     "getLocalVersion",
     "getVideoState",
@@ -127,20 +128,21 @@ export async function cmdInfo(g: Globals): Promise<void> {
     "getUsbDevices",
     "getKeyboardLayout",
     "getVirtualMediaState",
+    "getDeviceCapabilities",
+    "getKeyboardTargetSystem",
+    "getKeyboardLedState",
   ];
-  // Missing on older firmware.
-  const optional = ["getDeviceCapabilities", "getKeyboardTargetSystem", "getKeyboardLedState"];
   await withRpc(g, async (client) => {
     const result: Record<string, unknown> = {};
     let firstError: unknown;
     let succeeded = 0;
-    for (const method of [...required, ...optional]) {
+    for (const method of methods) {
       try {
         result[method] = await client.rpc(method);
         succeeded++;
       } catch (err) {
         firstError ??= err;
-        result[method] = optional.includes(method) ? null : { error: errorMessage(err) };
+        result[method] = { error: errorMessage(err) };
       }
     }
     if (succeeded === 0) throw firstError;
@@ -340,10 +342,12 @@ export async function cmdMedia(g: Globals, args: string[]): Promise<void> {
     case "status":
       plain(0, 0);
       await withRpc(g, async (client) => {
+        // These fail e.g. without a TF card, which is not the same as empty storage.
+        const asError = (err: unknown) => ({ error: errorMessage(err) });
         const [mounted, space, files] = await Promise.all([
           client.rpc("getVirtualMediaState"),
-          client.rpc("getStorageSpace").catch(() => null),
-          client.rpc("listStorageFiles").catch(() => null),
+          client.rpc("getStorageSpace").catch(asError),
+          client.rpc("listStorageFiles").catch(asError),
         ]);
         printJson({ mounted, space, files }, true);
       });

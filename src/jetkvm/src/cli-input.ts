@@ -41,9 +41,9 @@ function done(g: Globals): void {
 export async function cmdType(g: Globals, args: string[]): Promise<void> {
   const p = parseArgs("type", args, {
     values: { delay: "d", layout: "l", speed: "", hold: "", protocol: "" },
-    bools: { escapes: "e", ...CAPS_FLAGS },
+    bools: { escapes: "e", enter: "", ...CAPS_FLAGS },
   });
-  expectArgs(p, 1, 1, "type [-e] [-d MS] [-l LAYOUT] [--speed safe|fast|turbo] 'text'");
+  expectArgs(p, 1, 1, "type [-e] [--enter] [-d MS] [-l LAYOUT] [--speed safe|fast|turbo] 'text'");
   const speed = resolveSpeed(p);
   const delayMs = p.has("delay") ? parseNumberArg(p.str("delay")!, "--delay", 0, 65_535) : speed.delayMs;
   // Without --speed or --hold the hold time follows the delay, as it always has.
@@ -52,7 +52,7 @@ export async function cmdType(g: Globals, args: string[]): Promise<void> {
   const typeText = p.oneOf("protocol", ["auto", "macro", "typetext"], "auto") === "typetext";
   const policy = capsPolicy(p, "warn");
   const layoutFlag = p.str("layout");
-  const text = p.has("escapes") ? expandEscapes(p.pos[0]) : p.pos[0];
+  const text = (p.has("escapes") ? expandEscapes(p.pos[0]) : p.pos[0]) + (p.has("enter") ? "\n" : "");
   if (typeText && (layoutFlag !== undefined || p.has("hold"))) {
     throw new UsageError("--protocol typetext uses the layout and key timing of the device; drop --layout and --hold");
   }

@@ -250,7 +250,12 @@ describe("Push plan", () => {
         [p.initCommand, ...p.chunks.map((c) => c.command), p.finalizeCommand, p.cleanupCommand].forEach(assertTypeable);
       }
       const [safe, fast, turbo] = (["safe", "fast", "turbo"] as const).map((s) => b.estimatedSeconds(s));
-      assert.ok(safe > fast && fast > turbo && turbo > (6668 * 12) / 1000);
+      assert.ok(safe > fast && fast > turbo);
+      // Measured on a Mini 0.5.26: about 55, 40 and 21 ms per character, plus the overhead per report and line.
+      const chars = [b.initCommand, ...b.chunks.map((c) => c.command), b.finalizeCommand, b.cleanupCommand].join("\n").length + 1;
+      [[safe, 55], [fast, 40], [turbo, 21]].forEach(([s, ms]) => {
+        assert.ok(s >= (chars * ms) / 1000 && s < (chars * (ms + 5)) / 1000, `${s}s for ${chars} characters`);
+      });
     }
     assert.equal(createPushPlan(text, { destPath: "a", os: "linux", compress: "none" }).compressed, false);
     assert.equal(createPushPlan(binary, { destPath: "a", os: "linux", compress: "gzip" }).compressed, true);
@@ -283,6 +288,44 @@ describe("Push plan", () => {
     }
     assert.throws(() => createPushPlan(text, { destPath: "a", os: "linux", transferId: "../x" }), /transferId/);
     assert.throws(() => createPushPlan(text, { destPath: "a", os: "linux", chunkSize: 0 }), /chunkSize/);
+  });
+
+  it("stages chunks in another directory", () => {
+    const make = (target: TargetOs, stagingDir?: string) =>
+      createPushPlan(Buffer.from("hi"), { destPath: "/tmp/x", os: target, stagingDir, transferId: "T1" });
+    assert.equal(make("linux", "/var/tmp/").initCommand, "mkdir -p -m 700 '/var/tmp'/jk_T1");
+    assert.equal(make("macos", "~/a b").cleanupCommand, `rm -rf "$HOME"/'a b'/jk_T1`);
+    assert.equal(make("linux", "~").initCommand, `mkdir -p -m 700 "$HOME"/jk_T1`);
+    assert.equal(make("linux", "/").initCommand, "mkdir -p -m 700 /jk_T1");
+    assert.equal(make("windows", "D:\\it's $x`\\").initCommand, "[void][IO.Directory]::CreateDirectory(\"D:\\it's `$x``\\jk_T1\")");
+    assert.match(make("windows", "\\\\srv\\share").chunks[0].command, /WriteAllText\("\\\\srv\\share\\jk_T1\\c0000"/);
+    for (const [target, dir] of [["linux", "/tmp/한글"], ["macos", "/tmp/한글"], ["windows", "C:\\한글"]] as Array<[TargetOs, string]>) {
+      const plan = make(target, dir);
+      [plan.initCommand, plan.chunks[0].command, plan.finalizeCommand, plan.cleanupCommand].forEach(assertTypeable);
+    }
+    for (const target of ALL_OS) {
+      const root = target === "windows" ? "C:\\" : "/";
+      for (const bad of [`${root}a\nid`, `${root}a\r`, `${root}a\0`, `${root}a\tb`, "", "relative", "-rf", "$env:TEMP"]) {
+        assert.throws(() => make(target, bad), /stagingDir/, JSON.stringify(bad));
+      }
+    }
+    // Another directory is another transfer, so a resume file cannot skip chunks that are not there.
+    const id = (stagingDir?: string) => createPushPlan(binary, { destPath: "a", os: "linux", stagingDir }).transferId;
+    assert.equal(new Set([id(), id("/var/tmp"), id("/opt")]).size, 3);
+  });
+
+  it("round-trips a file through another staging directory", { skip: noPosix }, () => {
+    for (const name of ["it's $(touch pwned2) \"q\"", "한글 폴더"]) {
+      const stagingDir = path.join(tmp, name);
+      const destPath = path.join(tmp, "staged.bin");
+      const plan = createPushPlan(binary, { destPath, os: HOST_OS, chunkSize: 2048, stagingDir });
+      const r = sh([plan.initCommand, ...plan.chunks.map((c) => c.command), plan.finalizeCommand].join("\n"), { cwd: tmp });
+      assert.deepEqual([r.stderr, r.stdout], ["", `JK_PUSH_OK:${plan.sha256}\n`]);
+      assert.deepEqual(fs.readdirSync(stagingDir), [`jk_${plan.transferId}`]);
+      assert.equal(sh(plan.cleanupCommand).status, 0);
+      assert.deepEqual(fs.readdirSync(stagingDir), []);
+    }
+    assert.equal(fs.existsSync(path.join(tmp, "pwned2")), false);
   });
 
   it("keeps chunk names in glob order beyond 10,000 chunks", () => {

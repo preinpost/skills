@@ -36,6 +36,7 @@ import {
   generateOpticalHtmlEncoder,
   rgbToLuma,
 } from "./optical.js";
+import { isMacroTimeout } from "./session.js";
 import {
   PushPlan,
   PushResumeState,
@@ -54,7 +55,7 @@ import { decodePng } from "./video.js";
 
 const PUSH_USAGE =
   "push --file PATH --dest REMOTE_PATH [--os linux|macos|windows] [--speed safe|fast|turbo] " +
-  "[--compress auto|gzip|none] [--chunk-size N] [--resume-file PATH] [--only-chunks 0,2,5] [--no-cleanup] [--dry-run]";
+  "[--compress auto|gzip|none] [--chunk-size N] [--staging-dir PATH] [--resume-file PATH] [--only-chunks 0,2,5] [--no-cleanup] [--dry-run]";
 
 /**
  * Finalize, and remove the staged chunks only if that succeeded. The result shows on the target's screen, not
@@ -76,7 +77,7 @@ function parseChunkList(raw: string, total: number): number[] {
 function resumeProgress(file: string, plan: PushPlan): Set<number> {
   const state = loadPushResumeState(file);
   if (!state) return new Set();
-  // The transfer ID covers the content, destination, OS, chunk size and compression.
+  // The transfer ID covers the content, destination, OS, chunk size, compression and staging directory.
   if (state.transferId !== plan.transferId || state.sha256 !== plan.sha256 || state.totalChunks !== plan.chunks.length) {
     note("the resume file belongs to a different transfer; starting over");
     return new Set();
@@ -86,7 +87,7 @@ function resumeProgress(file: string, plan: PushPlan): Set<number> {
 
 export async function cmdPush(g: Globals, args: string[]): Promise<void> {
   const p = parseArgs("push", args, {
-    values: { file: "", dest: "", os: "", speed: "", compress: "", "chunk-size": "", "resume-file": "", "only-chunks": "", layout: "l" },
+    values: { file: "", dest: "", os: "", speed: "", compress: "", "chunk-size": "", "staging-dir": "", "resume-file": "", "only-chunks": "", layout: "l" },
     bools: { "no-cleanup": "", "dry-run": "", ...CAPS_FLAGS },
   });
   const [file, destPath] = [p.str("file"), p.str("dest")];
@@ -97,7 +98,7 @@ export async function cmdPush(g: Globals, args: string[]): Promise<void> {
   const chunkSize = p.int("chunk-size", 1, 65_536);
   const os = resolveOs(g, p.str("os"));
   const data = readInputFile(file);
-  const plan = asUsage(() => createPushPlan(data, { destPath, os, compress, chunkSize }));
+  const plan = asUsage(() => createPushPlan(data, { destPath, os, compress, chunkSize, stagingDir: p.str("staging-dir") }));
   const only = p.has("only-chunks") ? parseChunkList(p.str("only-chunks")!, plan.chunks.length) : undefined;
   const cleanup = !p.has("no-cleanup");
   const finish = finishCommand(plan, cleanup);
@@ -299,6 +300,9 @@ function decodeImage(args: string[]): void {
   });
 }
 
+/** Enough for a few keys. A lost completion report must not hold up the capture. */
+const ARQ_KEY_TIMEOUT_MS = 5000;
+
 /** Captures without progress before the wanted frame is requested by number. */
 const STALLED_CAPTURES = 3;
 
@@ -345,7 +349,13 @@ async function captureFrames(
 
   const send = async (line: string) => {
     layout ??= await resolveLayout(g, kvm);
-    await typeLine(kvm, line, layout, SPEED_PROFILES.safe, "pull-optical");
+    try {
+      await typeLine(kvm, line, layout, SPEED_PROFILES.safe, "pull-optical", ARQ_KEY_TIMEOUT_MS);
+    } catch (err) {
+      // The keys may have arrived all the same. The next captures show it, and ask again if they did not.
+      if (!isMacroTimeout(err)) throw err;
+      if (g.verbose) note(`no confirmation for the typed ${JSON.stringify(line)}; checking the screen`);
+    }
   };
 
   while (Date.now() < deadline) {

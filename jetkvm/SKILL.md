@@ -64,7 +64,7 @@ PowerShell: `$env:JKVM_PASSWORD_FILE = $SECRET_FILE; node "$SKILL_DIR\scripts\je
    ```
 2. **Act**: one logical step at a time, with related text in a single `type`.
    ```bash
-   jk type -e 'uname -a\n'
+   jk type --enter 'uname -a'
    jk key ctrl+c
    jk mouse click 960 540
    ```
@@ -82,7 +82,7 @@ PowerShell: `$env:JKVM_PASSWORD_FILE = $SECRET_FILE; node "$SKILL_DIR\scripts\je
 | ASCII text or a shell command | `type` (`-- '-la'` for text starting with `-`) |
 | Korean, emoji or any Unicode, with a shell available | `paste-utf8`: sets the clipboard through the shell; then focus the app and paste |
 | Korean in a GUI without a shell (login form, search box) | `type-ko`: types through the target's own 2-beolsik IME |
-| Send a script or a file of some KB, any OS | `push`: types it, verified by SHA-256 on the target |
+| Send a script or a file of some KB, any OS | `push`: types it, verified by SHA-256 on the target. `--staging-dir PATH` if `/tmp` is full or read-only |
 | Read a log or config exactly | `pull-text emit` → read the screen → `pull-text verify` |
 | Receive a binary, or more than a few screens of text | `pull-optical`: 2D barcode frames, checked by CRC32 and re-requested automatically. At the end, compare the `sha256=` on the sender's screen with the CLI's `sha256` |
 | Payload too large to type, and USB media is allowed | `media push FILE_OR_DIR`: serves it as an ISO |

@@ -251,6 +251,9 @@ describe("CLI bundle offline", () => {
     }
     const only = await okJson(["push", "--file", src, "--dest", "o", "--chunk-size", "20", "--compress", "none", "--only-chunks", "2,0,2", "--dry-run"]);
     assert.deepEqual(only.chunks.map((c: { index: number }) => c.index), [0, 2]);
+    const staged = await okJson(["push", "--file", src, "--dest", "o", "--staging-dir", "/var/tmp", "--dry-run"]);
+    assert.equal(staged.initCommand, `mkdir -p -m 700 '/var/tmp'/jk_${staged.transferId}`);
+    assert.equal((await cli(["push", "--file", src, "--dest", "o", "--staging-dir", "/a\nid", "--dry-run"])).code, 2);
 
     const ko = await okJson(["type-ko", "한글 ok, 끝", "--auto-toggle", "--os", "windows", "--enter", "--dry-run"]);
     assert.equal(ko.ascii, "gksrmf ok, Rmx");
@@ -529,7 +532,15 @@ describe("CLI bundle through a proxy", () => {
         throw new Error("RPC error (-32601): Method not found");
       };
       const info = await okJson(["info", ...host]);
-      assert.deepEqual([info.getKeyboardTargetSystem, info.getVideoState.ready], [null, true]);
+      assert.deepEqual(info.getKeyboardTargetSystem, { error: "RPC error (-32601): Method not found" });
+      // An answer of null is not an error.
+      assert.deepEqual([info.getVirtualMediaState, info.getVideoState.ready], [null, true]);
+
+      state.rpc.getStorageSpace = state.rpc.listStorageFiles = () => {
+        throw new Error("RPC error (-32603): no TF card");
+      };
+      const error = "RPC error (-32603): no TF card";
+      assert.deepEqual(await okJson(["media", "status", ...host]), { mounted: null, space: { error }, files: { error } });
     });
   });
 
@@ -593,6 +604,13 @@ describe("CLI bundle through a proxy", () => {
       assert.deepEqual(log.macros[1].map((s) => s.delayMs), [7, 6]);
       await ok(["type", "한글", "--protocol", "typetext", ...host]);
       assert.deepEqual(log.typed, ["한글"]);
+      log.macros.length = 0;
+      await ok(["type", "--enter", "a\\n", ...host]);
+      await ok(["type", "-e", "b\\n", "--enter", ...host]);
+      await ok(["type", "", "--enter", ...host]);
+      assert.deepEqual(texts(), ["a\\n\n", "b\n\n", "\n"]);
+      await ok(["type", "c", "--enter", "--protocol", "typetext", ...host]);
+      assert.equal(log.typed.at(-1), "c\n");
 
       log.macros.length = 0;
       state.capsLock = true;
@@ -692,6 +710,34 @@ describe("CLI bundle through a proxy", () => {
       assert.deepEqual([res.sha256, res.totalFrames, res.arqRequests], [sha256(data), frames.length, 1]);
       assert.deepEqual(requests, [2]);
       assert.deepEqual(fs.readFileSync(out), data);
+
+      // The device types the keys but does not confirm them, or drops them: the screen decides what is next.
+      const { sendMacro } = session;
+      const limits: Array<number | undefined> = [];
+      const unconfirmed = (typed: boolean) => async (steps: MacroStep[], isPaste: boolean, timeoutMs?: number) => {
+        limits.push(timeoutMs);
+        if (typed || limits.length % 2 === 0) await sendMacro.call(session, steps, isPaste, timeoutMs);
+        throw new Error(`timed out (${timeoutMs}ms): waiting for keyboard macro completion`);
+      };
+      for (const typed of [true, false]) {
+        session.sendMacro = unconfirmed(typed);
+        index = 0;
+        show();
+        const again = await okJson(["pull-optical", "capture", "-o", out, "--interval", "10", "--timeout", "60s", ...host]);
+        assert.equal(again.sha256, sha256(data));
+      }
+      assert.ok(limits.length > 0 && limits.every((ms) => ms === 5000), String(limits));
+
+      // A lost connection is still final.
+      session.sendMacro = async () => {
+        throw new Error("session disconnected: ICE state: failed");
+      };
+      index = 0;
+      show();
+      const gone = await cli(["pull-optical", "capture", "-o", file("never.out"), "--interval", "10", "--timeout", "60s", ...host]);
+      assert.equal(gone.code, 1);
+      assert.match(gone.err, /session disconnected: ICE state: failed/);
+      session.sendMacro = sendMacro;
 
       state.onText = undefined;
       const stuck = await cli(["pull-optical", "capture", "-o", file("never.out"), "--interval", "10", "--max-arq", "1", ...host]);

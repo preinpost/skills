@@ -57,7 +57,9 @@ jk push --file ./fix.ps1 --dest 'C:\Users\Public\fix.ps1' --os windows
 
 Quote `~` so that your own shell does not expand it. `$HOME` and `$env:TEMP` in `--dest` are taken literally. The directory of `--dest` must exist. File permissions are not transferred (`chmod +x` if needed).
 
-**1. Estimate.** `--dry-run` prints `estimatedSeconds` for each speed. 10 KB of incompressible data takes about 10 minutes at `safe`, 5 at `fast` and 3 at `turbo`; text compresses well. Start with `safe`, and go faster only after a verified transfer on that target. For much larger files use [virtual media](#7-opt-in-virtual-media-and-wake-on-lan).
+**1. Estimate.** `--dry-run` prints `estimatedSeconds` for each speed. 10 KB of incompressible data takes about 14 minutes at `safe`, 10 at `fast` and 6 at `turbo` (measured key rates of a Mini `0.5.26`); text compresses well. Start with `safe`, and go faster only after a verified transfer on that target. For much larger files use [virtual media](#7-opt-in-virtual-media-and-wake-on-lan).
+
+The chunks are staged in `/tmp`, or `$env:TEMP` on Windows. If that is full or not writable, choose another place, e.g. `--staging-dir /var/tmp` or `--staging-dir 'D:\Temp'`. The path must be absolute (or `~/...`, quoted), and variables in it are not expanded.
 
 **2. Verify on the screen.** The CLI cannot see the result: `ok: true, verified: false` means typed.
 
@@ -78,7 +80,7 @@ jk push --file ./fix.sh --dest /tmp/fix.sh --os linux --resume-file ./fix.resume
 
 It skips chunks that were *typed*, not chunks that were verified. It therefore does not repair a `JK_PUSH_FAIL`.
 
-**3b. Repair damaged chunks.** Chunks are in `/tmp/jk_<transferId>/c0000...`, or `$env:TEMP\jk_<transferId>\` on Windows. Every chunk except the last must be `--chunk-size` (1024) bytes long:
+**3b. Repair damaged chunks.** Chunks are in `/tmp/jk_<transferId>/c0000...`, or `$env:TEMP\jk_<transferId>\` on Windows (or in your `--staging-dir`). Every chunk except the last must be `--chunk-size` (1024) bytes long:
 
 ```bash
 jk type -e 'clear; wc -c /tmp/jk_<transferId>/c*\n'                                        # Linux / macOS
@@ -95,7 +97,7 @@ EOT
 jk key enter
 ```
 
-Then type only the bad chunks. Keep the file, `--dest`, `--os`, `--compress` and `--chunk-size` the same, because they determine the transfer ID:
+Then type only the bad chunks. Keep the file, `--dest`, `--os`, `--compress`, `--chunk-size` and `--staging-dir` the same, because they determine the transfer ID:
 
 ```bash
 jk push --file ./fix.sh --dest /tmp/fix.sh --os linux --only-chunks 3,7
@@ -296,7 +298,8 @@ jk wol send aa:bb:cc:dd:ee:ff        # needs Wake-on-LAN in the BIOS and OS, and
   The device does not enlarge the scaled image: it captures the region again from the original HDMI frame, at the highest scale that fits 1280x720. So a **smaller region shows more detail**, which helps with small text. The JPEG can be larger than the requested `W,H`: the 800x450 region above comes out at about 1280x720, the native resolution of a 1080p screen.
 
   Never use pixels of a `snap --http` image, full or region, as `mouse` coordinates. Take those from a plain `snap`, which has the size of the screen.
-- **Storage** needs a TF (microSD) card. Without one, `media upload`, `mount-storage` and `download` do not work; `media push` and `mount-url` do not need it.
+- **`info`** shows `getKeyboardTargetSystem` as `{error}` with `-32601 Method not found` on `0.5.26`, which does not have that method. Nothing is wrong with the device; pass `--os` yourself.
+- **Storage** needs a TF (microSD) card. Without one, `media upload`, `mount-storage` and `download` do not work; `media status` shows `{error}` (`-32603`) for `space` and `files`; `media push` and `mount-url` do not need it.
 - **Wi-Fi model (Mini W)**: video pauses during `media upload`. Do not take that for a lost connection.
 - **Not supported**: ATX and DC power control, CDC-ACM serial, a shell on the device.
 - **Video input**: at most 1080p at 30 Hz, or 720p at 60 Hz.
@@ -314,5 +317,8 @@ jk wol send aa:bb:cc:dd:ee:ff        # needs Wake-on-LAN in the BIOS and OS, and
 | `Timed out waiting for device lock` | Another command or a `serve` is using the device. Check `serve status` |
 | Browser shows "Connecting to device" | A direct command took the only WebRTC session. Reload the tab, or use `serve` |
 | `401` | Password file missing or wrong. For the HTTP API, check the token |
+| `fetch failed (...)` | The reason is in the parentheses: `ECONNREFUSED`, `EHOSTUNREACH` or `ENOTFOUND` mean a wrong address or a network or VPN problem |
+| `WebRTC session disconnected while waiting for keyframe` | The network connection to the JetKVM, not the HDMI cable. Retry, and check `status` |
+| `timed out ...: waiting for keyboard macro completion` | The device did not confirm the input, which may have been typed in full or in part. The rest was cancelled. Take a `snap` before you repeat it |
 | Absolute clicks land wrong | Multiple displays or a BIOS: use `mouse rel` or keys |
 | Input still running | `jk cancel` |

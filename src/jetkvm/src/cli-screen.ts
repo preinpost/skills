@@ -20,21 +20,17 @@ import {
   requireHttpClient,
   requireVideo,
   resolveTarget,
-  sleep,
   writeOutputFile,
 } from "./cli-common.js";
-import { currentVideoState } from "./session.js";
 import {
   H264Recorder,
   H264RecorderStats,
-  ScreenSettleTracker,
   cropPng,
   decodeAnnexBToPng,
-  decodeAnnexBToThumb,
   remuxH264ToMp4,
   resolveCropRect,
-  thumbDiffFraction,
 } from "./video.js";
+import { waitForScreenChange } from "./wait.js";
 
 function printImage(g: Globals, file: string, width: number, height: number, extra: { diff?: string } = {}): void {
   if (g.json) printJson({ path: file, width, height, ...extra });
@@ -146,35 +142,10 @@ export async function cmdWait(g: Globals, args: string[]): Promise<void> {
   try {
     const vs = await requireVideo(session);
     if (area !== undefined) asUsage(() => resolveCropRect(area, vs.width, vs.height));
-    const thumb = async (fresh: boolean) => {
-      const frame = await session.captureKeyframe(10_000, fresh);
-      return { frame, thumb: await decodeAnnexBToThumb(frame, vs.width, vs.height, area) };
-    };
-    const base = await thumb(false);
-    // As in the proxy: a threshold of 0 means "any change".
-    const tracker = new ScreenSettleTracker({ threshold: Math.max(threshold, Number.EPSILON), settleMs });
-    let prev: Buffer | null = null;
-    const deadline = Date.now() + waitMs;
-    while (Date.now() < deadline) {
-      await sleep(intervalMs);
-      const next = await thumb(true);
-      const diff = thumbDiffFraction(base.thumb, next.thumb);
-      const { changed, settled } = tracker.update(prev ? thumbDiffFraction(prev, next.thumb) : diff, Date.now());
-      if (settled) {
-        ensureParentDir(outPath);
-        // The change may have been a new resolution.
-        const now = await currentVideoState(session, vs);
-        const dims = await decodeAnnexBToPng(next.frame, outPath, now.width, now.height);
-        printImage(g, outPath, dims.width, dims.height, { diff: diff.toFixed(4) });
-        return;
-      }
-      if (changed) prev = next.thumb;
-    }
-    throw new Error(
-      prev
-        ? `Screen changed but did not settle for ${settleMs}ms within ${waitMs}ms`
-        : `Screen did not change by >=${threshold} within ${waitMs}ms`,
-    );
+    const { frame, video, diff } = await waitForScreenChange(session, vs, { waitMs, intervalMs, threshold, area, settleMs });
+    ensureParentDir(outPath);
+    const dims = await decodeAnnexBToPng(frame, outPath, video.width, video.height);
+    printImage(g, outPath, dims.width, dims.height, { diff: diff.toFixed(4) });
   } finally {
     await session.close();
   }

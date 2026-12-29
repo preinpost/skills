@@ -17,7 +17,7 @@ They may stand before or after the command, but not after `--`.
 | `--token TOKEN` | API token. Prefer `JKVM_TOKEN_FILE`: other users can see arguments |
 | `--http` | Use the Bearer-token HTTP API even if a proxy is running. Affects `snap` and the RPC commands below; other commands ignore it |
 | `--direct`, `--no-proxy` | Bypass a running `serve` proxy |
-| `--timeout 30s` | Command timeout. Default `30s`; `pull-optical capture` uses `10m` |
+| `--timeout 30s` | Command timeout. Default `30s`; `pull-optical capture` uses `10m`. For key macros it is the least time to wait for each run of 64 characters; without it the limit follows from the length of the run |
 | `--json` | Print a JSON result from commands that print plain text or nothing |
 | `-v`, `--verbose` | Log connection details and progress to stderr |
 
@@ -61,7 +61,7 @@ A profile applies only to its own address (compared as URLs, so letter case, a d
 | Command | Purpose |
 |---|---|
 | `status` | HTTP probe of `/device/status`. No login; does not disconnect a session |
-| `info` | JSON with device ID, version, capabilities, video, USB, layout, target system, LED and virtual media state. Fields missing in the firmware are `null` or `{error}` |
+| `info` | JSON with device ID, version, capabilities, video, USB, layout, target system, LED and virtual media state. A field whose call failed is `{error}`, e.g. `-32601` for a method that the firmware lacks (`getKeyboardTargetSystem` on `0.5.26`); `null` is an answer of the device |
 | `snap [out.png]` | PNG at native resolution (default `<tmpdir>/jetkvm-latest.png`). Prints `<path> <W>x<H>`. Alias `snapshot`; also `-o PATH` |
 | `snap --http [--region X,Y,W,H] [out.jpg]` | JPEG through `GET /api/screenshot`; needs a token (default `<tmpdir>/jetkvm-latest.jpg`). The region is in pixels of the **full `snap --http` image**, which is scaled down (about 1200x670 for a 1080p screen), and must be at least 32x32; outside the image it fails with HTTP 400. It is captured again from the original frame, so a smaller region shows more detail and the JPEG can be larger than `W,H`. Do not use its pixels for `mouse`. See [Mini limits](airgap-patterns.md#8-jetkvm-mini-0525--0526) |
 | `crop <in.png> <out.png> <area>` | Local PNG crop, no connection |
@@ -74,9 +74,9 @@ A profile applies only to its own address (compared as URLs, so letter case, a d
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-t DUR`, `--wait DUR` | `60s` | Longest wait; exit code 1 when it passes |
+| `-t DUR`, `--wait DUR` | `60s` | Longest wait, including the first capture; exit code 1 when it passes. Connecting comes on top |
 | `--interval DUR` | `1s` | Time between captures |
-| `--threshold N` | `0.01` | Fraction (0..1) of changed thumbnail pixels; `0` means any change |
+| `--threshold N` | `0.01` | Fraction (0..1) of the 64x36 cells of the region whose mean brightness changed; `0` means any change. One short line of text on a full screen is below the default: use `--area` |
 | `--area AREA` | whole screen | Compare only this region. The saved PNG is still the full screen |
 | `--settle DUR` | `0` | After the change, also wait until the region stays still this long |
 
@@ -102,6 +102,7 @@ If the CapsLock state cannot be read, every command warns and continues.
 | Flag | Meaning |
 |---|---|
 | `-e`, `--escapes` | Expand `\n`, `\t` and `\\` |
+| `--enter` | Press Enter at the end |
 | `-d MS`, `--delay MS` | Delay between keys (default from `--speed`: 20) |
 | `--hold MS` | How long a key stays down, 1..2000 (default: follows the delay, 10..50; with `--speed`, its value) |
 | `--protocol auto\|macro\|typetext` | `auto` and `macro` send key macros. `typetext` lets the device type with its own layout; not with `-l` or `--hold` |
@@ -186,6 +187,7 @@ Coordinates are pixels, or 0..1 fractions with `-n`/`--norm`. `BUTTON` is `left`
 | `--os OS` | Target shell: POSIX, or PowerShell for `windows` |
 | `--compress auto\|gzip\|none` | `auto` (default) uses gzip if it is smaller |
 | `--chunk-size N` | Base64 characters per chunk, 1..65536 (default 1024) |
+| `--staging-dir PATH` | Existing or new directory on the target for the staged chunks (default `/tmp`, or `$env:TEMP` on Windows). It must be absolute, or start with `~/` on Linux and macOS; variables are taken literally. Repeat it when you resume or repair a push |
 | `--resume-file PATH` | Record typed chunks in this local file and skip them on the next run |
 | `--only-chunks 0,2,5` | Type only these chunks, whatever the resume file says, then verify |
 | `--no-cleanup` | Keep the staged chunks on the target even after success |
@@ -216,7 +218,7 @@ Checks the text read from the screen; stdin is the default. Prints JSON with `ok
 | `pull-optical decode-image PNG [-o OUT]` | Decode one captured frame |
 | `pull-optical capture -o OUT [--interval MS] [--max-arq N] [--no-arq]` | Receive all frames and write the file. Prints its `sha256`; compare it with the sender's `sha256=` ([details](airgap-patterns.md#5-receive-files-as-2d-barcodes-pull-optical)). A lost connection or HDMI signal ends it at once |
 
-All three accept `--cols` (default 48, 24..400) and `--rows` (default 28, 16..400), which must match between sender and receiver. `capture` checks the screen every 300 ms (`--interval`, 0..60000) and types `n` or a frame number plus Enter to page the sender. `--max-arq` (default 100) limits the requests by number; `--no-arq` types nothing.
+All three accept `--cols` (default 48, 24..400) and `--rows` (default 28, 16..400), which must match between sender and receiver. `capture` checks the screen every 300 ms (`--interval`, 0..60000) and types `n` or a frame number plus Enter to page the sender. If the device does not confirm those keys within about 5 seconds, it looks at the screen and asks again. `--max-arq` (default 100) limits the requests by number; `--no-arq` types nothing.
 
 ## Device
 
@@ -237,7 +239,7 @@ The mode is `CDROM` (default) or `Disk`, spelled exactly so.
 
 | Command | Purpose |
 |---|---|
-| `media status` | Mounted image, storage space and files |
+| `media status` | Mounted image, storage space and files. `space` and `files` are `{error}` if the device cannot read its storage |
 | `media mount-url [-m MODE] URL [MODE]` | Mount an image from an HTTP(S) server that the JetKVM can reach |
 | `media unmount` | Unmount |
 | `media push FILE_OR_DIR [flags]` | Build an ISO 9660 + Joliet image from local files, serve it and mount it until Ctrl-C |

@@ -74,6 +74,33 @@ function shPath(p: string, os: TargetOs): string {
   return shLiteral(p.startsWith("-") ? `./${p}` : p, os);
 }
 
+const DEFAULT_STAGING_DIR: Record<TargetOs, string> = { linux: "/tmp", macos: "/tmp", windows: "$env:TEMP" };
+
+/**
+ * The staging directory as shell source: a POSIX word, or the inside of a PowerShell double-quoted string.
+ * It must be absolute, because .NET and PowerShell resolve relative paths differently, and cleanup deletes it.
+ */
+function stagingDirSource(stagingDir: string | undefined, name: string, os: TargetOs): string {
+  if (stagingDir === undefined) return `${DEFAULT_STAGING_DIR[os]}${os === "windows" ? "\\" : "/"}${name}`;
+  assertSafePath("stagingDir", stagingDir);
+  if (os === "windows") {
+    if (!/^([A-Za-z]:[\\/]|\\\\[^\\])/.test(stagingDir)) {
+      throw new Error(`stagingDir must be an absolute Windows path such as C:\\Temp (got ${JSON.stringify(stagingDir)})`);
+    }
+    const base = stagingDir.replace(/[\\/]+$/, "");
+    const source = isAscii(base)
+      ? base.replace(/[`$"]/g, "`$&")
+      : `$([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(base, "utf8").toString("base64")}')))`;
+    return `${source}\\${name}`;
+  }
+  const base = stagingDir.replace(/\/+$/, "");
+  if (base === "~") return `"$HOME"/${name}`;
+  if (!/^(\/|~\/)/.test(stagingDir)) {
+    throw new Error(`stagingDir must start with / or ~/ (got ${JSON.stringify(stagingDir)})`);
+  }
+  return base === "" ? `/${name}` : `${shPath(base, os)}/${name}`;
+}
+
 /** .NET resolves relative paths against the process cwd, so let PowerShell make the path absolute. */
 function psPath(p: string): string {
   const literal = isAscii(p)
@@ -113,13 +140,19 @@ export interface PushPlan {
 
 /** 128 macro steps per HID report, two steps (press, release) per character. */
 const CHARS_PER_MACRO = 64;
+/** Measured on a JetKVM Mini 0.5.26, which takes longer per key than the nominal delay and hold. */
+const MEASURED_MS_PER_CHAR: Record<SpeedProfile, number> = { safe: 55, fast: 40, turbo: 21 };
+/** Allowance for each report to reach the device and its completion to come back. */
+const MACRO_ROUND_TRIP_MS = 50;
 
 function typingSeconds(commands: string[], profile: SpeedProfile): number {
-  const { delayMs, holdMs, chunkDelayMs } = SPEED_PROFILES[profile];
   let ms = 0;
   for (const command of commands) {
     const chars = command.length + 1; // trailing Enter
-    ms += chars * (delayMs + holdMs) + Math.ceil(chars / CHARS_PER_MACRO) * chunkDelayMs;
+    ms +=
+      chars * MEASURED_MS_PER_CHAR[profile] +
+      Math.ceil(chars / CHARS_PER_MACRO) * MACRO_ROUND_TRIP_MS +
+      SPEED_PROFILES[profile].chunkDelayMs;
   }
   return ms / 1000;
 }
@@ -160,9 +193,11 @@ export function createPushPlan(
     compress?: "auto" | "gzip" | "none";
     chunkSize?: number;
     transferId?: string;
+    /** Absolute directory for the staged chunks (default: /tmp, or $env:TEMP on Windows). */
+    stagingDir?: string;
   },
 ): PushPlan {
-  const { destPath, os, compress = "auto", chunkSize = 1024 } = opts;
+  const { destPath, os, compress = "auto", chunkSize = 1024, stagingDir } = opts;
   assertSafePath("destPath", destPath);
   if (!Number.isInteger(chunkSize) || chunkSize < 1) {
     throw new Error(`chunkSize must be a positive integer (got ${chunkSize})`);
@@ -183,13 +218,15 @@ export function createPushPlan(
   // same directory and a changed one never mixes with stale chunks.
   const transferId =
     opts.transferId ??
-    sha256Hex([os, destPath, chunkSize, compressed, sha256Hex(payload)].join("\0")).slice(0, 12);
+    sha256Hex(
+      [os, destPath, chunkSize, compressed, sha256Hex(payload), ...(stagingDir === undefined ? [] : [stagingDir])].join("\0"),
+    ).slice(0, 12);
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(transferId)) {
     throw new Error(`transferId must match [A-Za-z0-9_-]{1,64} (got ${JSON.stringify(transferId)})`);
   }
 
   const windows = os === "windows";
-  const dir = windows ? `$env:TEMP\\jk_${transferId}` : `/tmp/jk_${transferId}`;
+  const dir = stagingDirSource(stagingDir, `jk_${transferId}`, os);
   const encoded = payload.toString("base64");
   const count = Math.max(1, Math.ceil(encoded.length / chunkSize));
   // Finalize relies on name order, so the padding must cover the largest index.

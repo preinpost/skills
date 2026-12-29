@@ -19,23 +19,22 @@ import {
   JetKvmSession,
   SessionOptions,
   VideoState,
-  currentVideoState,
   estimateTypeTextMs,
+  formatFetchError,
+  macroRunTimeoutMs,
   normalizeBaseUrl,
 } from "./session.js";
 import {
   H264AccessUnit,
   H264Recorder,
   H264RecorderStats,
-  ScreenSettleTracker,
   buildAvcc,
   decodeAnnexBToPngBuffer,
-  decodeAnnexBToThumb,
   nalsToAvccSample,
   resolveCropRect,
-  thumbDiffFraction,
 } from "./video.js";
 import { renderViewerHtml } from "./viewer.js";
+import { waitForScreenChange } from "./wait.js";
 
 export type ControlMode = "agent" | "user";
 
@@ -562,7 +561,7 @@ export class JetKvmProxyServer {
         await this.connectUpstream();
         break;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = formatFetchError(err);
         // A rejected login does not get better, and repeating it can trigger the device's rate limit.
         const permanent = /\b40[13]\b|unauthorized|Invalid password|origin required/i.test(msg);
         if (permanent || this.stopping || attempt >= this.initialConnectRetries) throw err;
@@ -661,7 +660,7 @@ export class JetKvmProxyServer {
         this.log("upstream reconnected");
       } catch (err) {
         this.reconnecting = false;
-        this.lastError = err instanceof Error ? err.message : String(err);
+        this.lastError = formatFetchError(err);
         this.log(`reconnect attempt ${attempt} failed: ${this.lastError}`);
         this.broadcastStatus();
         this.scheduleReconnect(attempt + 1);
@@ -914,12 +913,12 @@ export class JetKvmProxyServer {
 
       if (type === "combo" && Array.isArray(msg.combos)) {
         const combos = msg.combos.map((c) => String(c));
-        await this.sendViewerMacro("viewer:key", false, 15_000, (layout) => combosToMacroSteps(combos, layout, 50));
+        await this.sendViewerMacro("viewer:key", false, (layout) => combosToMacroSteps(combos, layout, 50));
         return;
       }
       if (type === "paste" && typeof msg.text === "string" && msg.text.length > 0) {
         const text = msg.text;
-        await this.sendViewerMacro("viewer:paste", true, 30_000, (layout) => textToMacroSteps(text, layout, 20));
+        await this.sendViewerMacro("viewer:paste", true, (layout) => textToMacroSteps(text, layout, 20));
         return;
       }
 
@@ -943,7 +942,6 @@ export class JetKvmProxyServer {
   private async sendViewerMacro(
     activity: string,
     isPaste: boolean,
-    timeoutMs: number,
     buildSteps: (layout: ReturnType<typeof normalizeLayout>) => MacroStep[],
   ): Promise<void> {
     const epoch = this.inputEpoch;
@@ -951,7 +949,7 @@ export class JetKvmProxyServer {
       const steps = buildSteps(await this.resolveLayout());
       if (this.controlMode !== "user") throw new Error("Control was returned to the agent");
       this.assertEpoch(epoch);
-      await session.sendMacro(steps, isPaste, timeoutMs);
+      await session.sendMacro(steps, isPaste);
     });
   }
 
@@ -1076,13 +1074,7 @@ export class JetKvmProxyServer {
     res: ServerResponse,
     body: { waitMs?: number; intervalMs?: number; threshold?: number; area?: string; settleMs?: number },
   ): Promise<{ png: Buffer; width: number; height: number; diff: number }> {
-    const waitMs = body.waitMs ?? 60_000;
-    const intervalMs = body.intervalMs ?? 1000;
-    // A threshold of 0 means "any change".
-    const threshold = Math.max(body.threshold ?? 0.01, Number.EPSILON);
-    const settleMs = body.settleMs ?? 0;
     const area = body.area || undefined;
-
     const session = this.session;
     if (!session?.isConnected()) {
       throw new Error("Upstream JetKVM session is disconnected (reconnecting...)");
@@ -1099,36 +1091,19 @@ export class JetKvmProxyServer {
         throw httpError(400, err instanceof Error ? err.message : String(err));
       }
     }
-    const thumb = async (fresh: boolean) => {
-      const frame = await session.captureKeyframe(10_000, fresh);
-      return { frame, thumb: await decodeAnnexBToThumb(frame, vs.width, vs.height, area) };
+    const opts = {
+      waitMs: body.waitMs ?? 60_000,
+      intervalMs: body.intervalMs ?? 1000,
+      threshold: body.threshold ?? 0.01,
+      settleMs: body.settleMs ?? 0,
+      area,
     };
-
-    const base = await thumb(false);
-    const tracker = new ScreenSettleTracker({ threshold, settleMs });
-    let prev: Buffer | null = null; // The previous frame, once the screen has changed.
-    const deadline = Date.now() + waitMs;
-    while (Date.now() < deadline) {
-      await sleep(intervalMs);
+    const { frame, video, diff } = await waitForScreenChange(session, vs, opts, () => {
       if (this.stopping) throw new Error("Proxy is stopping");
       if (res.destroyed) throw new Error("Client disconnected");
-      const next = await thumb(true);
-      const diff = thumbDiffFraction(base.thumb, next.thumb);
-      const step = prev ? thumbDiffFraction(prev, next.thumb) : diff;
-      const { changed, settled } = tracker.update(step, Date.now());
-      if (settled) {
-        // The change may have been a new resolution.
-        const now = await currentVideoState(session, vs);
-        this.cachedVideoState = now;
-        return { ...(await decodeAnnexBToPngBuffer(next.frame, now.width, now.height)), diff };
-      }
-      if (changed) prev = next.thumb;
-    }
-    throw new Error(
-      prev
-        ? `Screen changed but did not settle for ${settleMs}ms within ${waitMs}ms`
-        : `Screen did not change by >=${threshold} within ${waitMs}ms`,
-    );
+    });
+    this.cachedVideoState = video;
+    return { ...(await decodeAnnexBToPngBuffer(frame, video.width, video.height)), diff };
   }
 
   /** null for a request target such as `//` that is not a valid URL. */
@@ -1284,7 +1259,7 @@ export class JetKvmProxyServer {
           return;
         }
         await this.handleAgentInput(res, body, body.label || (body.isPaste ? "type" : "key"), (session) =>
-          session.sendMacro(body.steps!, Boolean(body.isPaste), body.timeoutMs ?? 30_000),
+          session.sendMacro(body.steps!, Boolean(body.isPaste), body.timeoutMs),
         );
         return;
       }
@@ -1584,7 +1559,7 @@ export class ProxyClient {
     /** After the first change, wait until the screen has been still for this long. */
     settleMs?: number;
   }): Promise<{ png: Buffer; width: number; height: number; diff: string }> {
-    const { headers, body } = await this.post("/api/wait", opts, opts.waitMs + 20_000, "wait");
+    const { headers, body } = await this.post("/api/wait", opts, opts.waitMs + 10_000, "wait");
     return {
       png: body,
       width: Number(headers["x-width"] ?? 0),
@@ -1595,16 +1570,21 @@ export class ProxyClient {
 
   /**
    * A very long macro is split over several requests. A cancel or human takeover in between ends it, but
-   * other agent commands can run between two requests.
+   * other agent commands can run between two requests. `timeoutMs` is a minimum for each run of
+   * MAX_MACRO_STEPS; without it the limit follows from the length of the run.
    */
-  async sendMacro(steps: MacroStep[], isPaste: boolean, timeoutMs = 30_000, label?: string): Promise<void> {
+  async sendMacro(steps: MacroStep[], isPaste: boolean, timeoutMs?: number, label?: string): Promise<void> {
     const size = steps.length > MAX_ATOMIC_MACRO_STEPS ? MAX_MACRO_STEPS : MAX_ATOMIC_MACRO_STEPS;
     let epoch: number | undefined;
     for (let i = 0; i === 0 || i < steps.length; i += size) {
       const chunk = steps.slice(i, i + size);
-      const chunkMs = chunk.reduce((acc, s) => acc + s.delayMs, 0);
-      const waitMs = Math.max(timeoutMs, chunkMs + 10_000);
-      const body = { steps: chunk, isPaste, timeoutMs: waitMs, label, epoch };
+      let waitMs = 0;
+      for (let j = 0; j < chunk.length; j += MAX_MACRO_STEPS) {
+        waitMs += macroRunTimeoutMs(chunk.slice(j, j + MAX_MACRO_STEPS), timeoutMs);
+      }
+      // The request may first have to wait for the command of another client.
+      waitMs = Math.max(waitMs, 30_000);
+      const body = { steps: chunk, isPaste, timeoutMs, label, epoch };
       ({ epoch } = await this.postJson<{ epoch?: number }>("/api/macro", body, waitMs + 5000, "macro"));
     }
   }

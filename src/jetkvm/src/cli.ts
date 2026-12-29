@@ -34,8 +34,9 @@ Observe:
                                  Record the screen (MP4 needs ffmpeg)
 
 Keyboard:
-  type [-e] [-d MS] [-l LAYOUT] [--speed safe|fast|turbo] [--hold MS] [--protocol auto|macro|typetext] 'text'
-                                 Type text via device-side keyboard macro (-e expands \\n, \\t, \\\\)
+  type [-e] [--enter] [-d MS] [-l LAYOUT] [--speed safe|fast|turbo] [--hold MS] [--protocol auto|macro|typetext] 'text'
+                                 Type text via device-side keyboard macro (-e expands \\n, \\t, \\\\;
+                                 --enter presses Enter at the end)
   key [--hold MS] [-l LAYOUT] combo...
                                  Press key combos (e.g. ctrl+c, ctrl+alt+delete, enter, f12, Hangeul, RightAlt)
   cancel                         Stop running keyboard input at once
@@ -59,7 +60,7 @@ Mouse (pixels, or 0..1 with -n/--norm; BUTTON: left|right|middle|back|forward):
 
 File transfer without a network (OS: linux|macos|windows):
   push --file PATH --dest REMOTE_PATH [--os OS] [--speed S] [--compress auto|gzip|none] [--chunk-size N]
-       [--resume-file PATH] [--only-chunks 0,2,5] [--no-cleanup] [--dry-run]
+       [--staging-dir PATH] [--resume-file PATH] [--only-chunks 0,2,5] [--no-cleanup] [--dry-run]
                                  Type a file into the target's shell; look for JK_PUSH_OK on its screen
   pull-text emit --path REMOTE_PATH [--os OS] [--start N] [--count N] [--base64] [--type] [--speed S]
                                  Print (or type) a command that shows a file with per-line hashes
