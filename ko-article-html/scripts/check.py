@@ -91,6 +91,16 @@ def main() -> None:
         if anchor not in ids:
             errors.append(f'broken internal link: #{anchor}')
 
+    # Ban AI slop punctuation (em-dash and middle dot) outside script/style/code/pre
+    prose = re.sub(r"<(script|style|pre|code)\b[^>]*>.*?</\1>", "", doc, flags=re.S | re.I)
+    prose_text = re.sub(r"<[^>]+>", " ", prose)
+    em_dashes = prose_text.count("—")
+    mid_dots = prose_text.count("·") + prose_text.count("ㆍ")
+    if em_dashes:
+        errors.append(f"found {em_dashes} em-dash(es) (—) in prose; replace with commas, colons, or conjunctions")
+    if mid_dots:
+        errors.append(f"found {mid_dots} middle dot(s) (·) in prose; replace with commas or natural Korean particles")
+
     figures = doc.count("<figure")
     captions = doc.count("<figcaption")
     if figures != captions:
