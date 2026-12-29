@@ -12,8 +12,8 @@ PROCEDURE ko_article_html(URL):
              rclone remote "article-translate" (선택, S3 공유)
     OUTPUT:  <slug>-ko.html
         # 이미지·영상·스타일 전부 내장, 오프라인 동작
-        # 표지(제목·리드·필자·날짜·핵심 수치) → 목차 → 본문 → 각주 → 출처 푸터
-        # Pretendard Variable(폴백: 시스템 한글 폰트), 다크 모드,
+        # 코튼 화이트·소프트 흑연 톤, 표지(제목·리드·필자·날짜) → 목차 → 본문 → 각주 → 출처 푸터
+        # Pretendard Variable(폴백: 시스템 한글 폰트), 다크 모드(OS 연동+수동 토글),
         # 글자 크기 3단계(가- / 가 / 가+), 모바일 접이식 목차,
         # 데스크톱 우측 sticky 목차, 라이트박스, 각주 팝오버, 인쇄, 읽기 진행률
         # 상단 "비공식 번역본" 안내 필수
@@ -82,7 +82,6 @@ PROCEDURE ko_article_html(URL):
         {{SOURCE_URL}}    원문 링크
         {{SOURCE_TITLE}}  원제
         {{SOURCE_META}}   "(매체, 날짜)"
-        {{STATS}}         핵심 수치 카드 2~4개, 원문에 근거가 있는 숫자만
         {{TOC}}           toc_item 목록
         {{NOTICE}}        번역 안내 문구
         {{BODY}}          번역 본문 (그림 포함)
