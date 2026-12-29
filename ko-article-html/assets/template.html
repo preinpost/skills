@@ -41,10 +41,10 @@ aside.toc::-webkit-scrollbar{display:none}
 .toc-title{font-weight:700;color:var(--heading);margin-bottom:6px}
 .toc ul,#mtoc-drawer ul{list-style:none;padding:0;margin:0}
 .toc li,#mtoc-drawer li{margin-bottom:0}
-.toc li a,#mtoc-drawer li a{display:block;padding:3px 0 3px 10px;color:var(--muted);text-decoration:none;border-left:1.5px solid var(--line);line-height:1.4}
+.toc li a,#mtoc-drawer li a{display:block;padding:3px 0 3px 10px;color:var(--muted);text-decoration:none;border-left:2px solid var(--line);line-height:1.4}
 .toc li a:hover,#mtoc-drawer li a:hover{color:var(--heading)}
 .toc li.sub a,#mtoc-drawer li.sub a{padding-left:20px;font-size:.94em}
-.toc li a.active{color:var(--accent);border-left-color:var(--accent);font-weight:600}
+.toc li a.active,#mtoc-drawer li a.active{color:var(--heading);border-left-color:var(--accent);font-weight:700}
 h2{font-size:1.5em;line-height:1.35;margin:2.2em 0 .6em;letter-spacing:-.015em;color:var(--heading)}
 h3{font-size:1.18em;margin:1.8em 0 .5em;color:var(--heading)}
 p,ul,ol{margin:0 0 1.15em}
@@ -87,7 +87,7 @@ footer.src{border-top:1px solid var(--line);margin-top:3em;padding:24px 0 60px;f
 #lb{position:fixed;inset:0;background:rgba(0,0,0,.88);display:none;align-items:center;justify-content:center;z-index:50;cursor:zoom-out;padding:20px}
 #lb.on{display:flex}#lb img{max-width:100%;max-height:100%;background:#fff;border-radius:6px}
 #toc-btn{display:none}#mtoc-bg,#mtoc-drawer{display:none}
-@media (max-width:1040px){.layout{grid-template-columns:minmax(0,720px)}aside.toc{display:none}#toc-btn{display:inline-flex}#toc-btn[aria-expanded="true"]{border-color:var(--accent);color:var(--accent)}#mtoc-bg{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:24;display:none}#mtoc-bg.on{display:block}#mtoc-drawer{position:fixed;top:52px;left:12px;right:12px;max-width:520px;margin:0 auto;max-height:calc(100vh - 72px);overflow-y:auto;scrollbar-width:none;background:var(--bg);border:1px solid var(--line);border-radius:10px;box-shadow:0 14px 36px -10px rgba(0,0,0,.28);padding:12px 14px 14px;z-index:25;display:none;font-size:14px}#mtoc-drawer::-webkit-scrollbar{display:none}#mtoc-drawer.on{display:block}.mtoc-head{display:flex;align-items:center;justify-content:space-between;font-weight:700;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--line)}#mtoc-close{background:none;border:0;color:var(--muted);font-size:16px;cursor:pointer;padding:2px 6px}#mtoc-drawer li a.active{color:var(--accent);border-left-color:var(--accent);font-weight:600}}
+@media (max-width:1040px){.layout{grid-template-columns:minmax(0,720px)}aside.toc{display:none}#toc-btn{display:inline-flex}#toc-btn[aria-expanded="true"]{border-color:var(--accent);color:var(--accent)}#mtoc-bg{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:24;display:none}#mtoc-bg.on{display:block}#mtoc-drawer{position:fixed;top:52px;left:12px;right:12px;max-width:520px;margin:0 auto;max-height:calc(100vh - 72px);overflow-y:auto;scrollbar-width:none;background:var(--bg);border:1px solid var(--line);border-radius:10px;box-shadow:0 14px 36px -10px rgba(0,0,0,.28);padding:12px 14px 14px;z-index:25;display:none;font-size:14px}#mtoc-drawer::-webkit-scrollbar{display:none}#mtoc-drawer.on{display:block}.mtoc-head{display:flex;align-items:center;justify-content:space-between;font-weight:700;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--line)}#mtoc-close{background:none;border:0;color:var(--muted);font-size:16px;cursor:pointer;padding:2px 6px}#mtoc-drawer li a.active{color:var(--heading);border-left-color:var(--accent);font-weight:700}}
 @media (max-width:600px){h1{font-size:1.75em}.bar-in{padding:8px 14px;gap:8px}.tools{gap:3px}.tools button{padding:0 7px}#theme-toggle,#print-btn{width:28px;padding:0}.layout{padding:0 16px}.tag{display:none}.cta{flex-direction:column;align-items:flex-start}}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
 @media print{:root,:root[data-theme="dark"]{color-scheme:light;--bg:#fff;--fg:#191918;--heading:#191918;--sec:#575652;--muted:#6e6d68;--line:rgba(28,28,26,.16);--card:#f5f5f2;--accent:#191918;--code:#f4f4f0}.bar,#progress,aside.toc,#toc-btn,#mtoc-bg,#mtoc-drawer,#lb,#fnpop{display:none!important}body{background:#fff;color:#000}.layout{display:block}figure{break-inside:avoid}article a[href^="http"]::after{content:" (" attr(href) ")";font-size:.8em;color:#555}}
@@ -161,10 +161,12 @@ document.getElementById('mtoc-close').onclick=closeDrawer;
 dbg.onclick=closeDrawer;
 dw.querySelectorAll('a').forEach(function(a){a.onclick=closeDrawer});
 addEventListener('resize',function(){if(innerWidth>1040&&isDrawerOpen())closeDrawer()});
-// 진행률 + 현재 섹션 강조
-var p=document.getElementById('progress'),hs=[].slice.call(document.querySelectorAll('article h2[id],article h3[id]')),links=document.querySelectorAll('aside.toc a, #mtoc-drawer a');
+// 진행률 + 현재 섹션 강조 (숨겨진 요소나 목차에 없는 헤딩 제외)
+var p=document.getElementById('progress'),links=document.querySelectorAll('aside.toc a, #mtoc-drawer a');
+var tocIds={};links.forEach(function(a){var hr=a.getAttribute('href')||'';if(hr.charAt(0)==='#')tocIds[hr.slice(1)]=1});
+var hs=[].slice.call(document.querySelectorAll('article h2[id],article h3[id]')).filter(function(x){return tocIds[x.id]});
 var tocEl=document.querySelector('aside.toc'),lastCur=null;
-function on(){var h=document.documentElement.scrollHeight-innerHeight;p.style.width=(h>0?scrollY/h*100:0)+'%';var cur='';hs.forEach(function(x){if(x.getBoundingClientRect().top<120)cur=x.id});links.forEach(function(a){a.classList.toggle('active',a.getAttribute('href')==='#'+cur)});
+function on(){var h=document.documentElement.scrollHeight-innerHeight;p.style.width=(h>0?scrollY/h*100:0)+'%';var vis=hs.filter(function(x){return x.getClientRects().length>0});var cur='';vis.forEach(function(x){if(x.getBoundingClientRect().top<120)cur=x.id});if(vis.length&&h>0&&scrollY>=h-4)cur=vis[vis.length-1].id;links.forEach(function(a){a.classList.toggle('active',a.getAttribute('href')==='#'+cur)});
 if(cur!==lastCur){lastCur=cur;var act=tocEl&&tocEl.querySelector('a.active');if(act&&tocEl.scrollHeight>tocEl.clientHeight){if(act.offsetTop<tocEl.scrollTop||act.offsetTop+act.offsetHeight>tocEl.scrollTop+tocEl.clientHeight)tocEl.scrollTop=Math.max(0,act.offsetTop-tocEl.clientHeight/2+act.offsetHeight/2);}}}
 addEventListener('scroll',on,{passive:true});addEventListener('resize',on);on();
 // 각주 인라인 팝오버
