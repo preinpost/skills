@@ -141,7 +141,7 @@ def main() -> None:
     h1_en = (meta.get("h1_en") or (f"{title_en} | {subtitle_en}" if subtitle_en and subtitle_en.lower() not in title_en.lower() else title_en)).strip()
     description_ko = (meta.get("description_ko") or f"{title_ko} 전체 영한 전사본").strip()
     duration = (meta.get("duration") or "").strip()
-    footer_note_ko = (meta.get("footer_note_ko") or "비공식 한국어 전사·번역본").strip()
+    footer_note_ko = (meta.get("footer_note_ko") or "비공식 한국어 전사 번역본").strip()
     footer_note_en = (meta.get("footer_note_en") or "Unofficial Korean transcript & translation").strip()
     hide_speakers = bool(meta.get("hide_speaker_labels", False))
 
@@ -171,7 +171,7 @@ def main() -> None:
             og_lines.append('  <meta name="twitter:card" content="summary_large_image">')
         og_meta_html = "\n".join(og_lines) + "\n"
 
-    brand_meta_html = f' <span class="brand-meta" id="brand-meta">· {esc(subtitle_ko)}</span>' if (subtitle_ko or subtitle_en) else ""
+    brand_meta_html = f'<span class="brand-meta" id="brand-meta">{esc(subtitle_ko)}</span>' if (subtitle_ko or subtitle_en) else ""
 
     # Hero metadata credits
     credit_spans: list[str] = []
@@ -191,7 +191,8 @@ def main() -> None:
     chapter_blocks: list[str] = []
     seg_global_idx = 0
     total_turns = 0
-    ko_em_dashes = 0
+    ko_em_dashes = title_ko.count("—") + subtitle_ko.count("—") + footer_note_ko.count("—")
+    ko_mid_dots = sum(s.count("·") + s.count("ㆍ") for s in (title_ko, subtitle_ko, footer_note_ko))
 
     first_ch = chapters[0]
     first_ts = (first_ch.get("ts") or fmt_time(first_ch.get("sec", 0))).strip()
@@ -204,6 +205,7 @@ def main() -> None:
         ch_t_ko = (ch.get("title_ko") or ch.get("title_en") or f"챕터 {ch_idx + 1}").strip()
         ch_t_en = (ch.get("title_en") or ch_t_ko).strip()
         ko_em_dashes += ch_t_ko.count("—")
+        ko_mid_dots += ch_t_ko.count("·") + ch_t_ko.count("ㆍ")
 
         toc_items.append(
             f'              <li><a href="#{esc(ch_id)}" class="toc-link" data-ch="{esc(ch_id)}" data-sec="{ch_sec}" data-ts="{esc(ch_ts)}">'
@@ -219,6 +221,7 @@ def main() -> None:
                 sp_ko = (turn.get("ko") or "광고 구간").strip()
                 sp_en = (turn.get("en") or "Sponsor break").strip()
                 ko_em_dashes += sp_ko.count("—")
+                ko_mid_dots += sp_ko.count("·") + sp_ko.count("ㆍ")
                 turn_blocks.append(
                     f'    <div class="sponsor-note">'
                     f'<span class="l-ko" lang="ko">{esc(sp_ko)}</span>'
@@ -265,7 +268,7 @@ def main() -> None:
                     meta_btn = f'<button type="button" class="seg-ts play-at" data-sec="{s_sec}" data-ts="{esc(s_ts)}">{esc(s_ts)}</button>'
                 else:
                     bm_aria = "책갈피 추가"
-                    meta_btn = '<span class="seg-ts-empty" aria-hidden="true">·</span>'
+                    meta_btn = '<span class="seg-ts-empty" aria-hidden="true">-</span>'
                 bm_btn = (
                     f'<button type="button" class="seg-bm" tabindex="-1" aria-pressed="false" '
                     f'aria-label="{esc(bm_aria)}" title="책갈피">'
@@ -277,6 +280,7 @@ def main() -> None:
                 ko_text = (seg.get("ko") or "").strip()
                 en_text = (seg.get("en") or "").strip()
                 ko_em_dashes += ko_text.count("—")
+                ko_mid_dots += ko_text.count("·") + ko_text.count("ㆍ")
 
                 seg_blocks.append(
                     f'        <div class="segment" id="seg-{seg_global_idx}" data-sec="{s_sec}">\n'
@@ -392,6 +396,8 @@ def main() -> None:
     )
     if ko_em_dashes:
         print(f"  warn  found {ko_em_dashes} em-dash(es) (—) in Korean text; remove before shipping", file=sys.stderr)
+    if ko_mid_dots:
+        print(f"  warn  found {ko_mid_dots} middle dot(s) (·) in Korean text; remove before shipping", file=sys.stderr)
 
 
 if __name__ == "__main__":

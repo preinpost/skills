@@ -178,7 +178,14 @@
       text-overflow: ellipsis;
       letter-spacing: -0.01em;
     }
-    .brand-title .brand-meta { color: var(--text-muted); font-weight: 400; }
+    .brand-title .brand-meta {
+      color: var(--text-muted);
+      font-weight: 400;
+      margin-left: 8px;
+      padding-left: 8px;
+      border-left: 1px solid var(--border);
+    }
+    .brand-title .brand-meta:empty { display: none; }
 
     .controls {
       display: flex;
@@ -1334,7 +1341,7 @@
       ko: {
         docTitle: CONFIG.docTitleKo || CONFIG.titleKo,
         brand: CONFIG.titleKo,
-        brandMeta: CONFIG.subtitleKo ? ` · ${CONFIG.subtitleKo}` : "",
+        brandMeta: CONFIG.subtitleKo || "",
         skip: "본문으로 건너뛰기",
         modeGroup: "보기 모드",
         modeBilingual: CONFIG.sourceLang === "en" ? "영한 대조" : "원문 대조",
@@ -1386,7 +1393,7 @@
       en: {
         docTitle: CONFIG.docTitleEn || CONFIG.titleEn,
         brand: CONFIG.titleEn,
-        brandMeta: CONFIG.subtitleEn ? ` · ${CONFIG.subtitleEn}` : "",
+        brandMeta: CONFIG.subtitleEn || "",
         skip: "Skip to transcript",
         modeGroup: "View mode",
         modeBilingual: "Bilingual",

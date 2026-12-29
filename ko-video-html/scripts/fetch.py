@@ -473,7 +473,7 @@ def cmd_youtube(args: argparse.Namespace) -> None:
         "credits": [
             {"label_ko": "채널", "label_en": "Channel", "value_ko": channel, "value_en": channel}
         ] if channel else [],
-        "footer_note_ko": "비공식 한국어 전사·번역본",
+        "footer_note_ko": "비공식 한국어 전사 번역본",
         "footer_note_en": "Unofficial Korean transcript & translation",
     }
     media_obj = {
@@ -617,7 +617,7 @@ def cmd_podcast(args: argparse.Namespace) -> None:
         "credits": [
             {"label_ko": "프로그램", "label_en": "Show", "value_ko": show_title, "value_en": show_title}
         ] if show_title else [],
-        "footer_note_ko": "비공식 한국어 전사·번역본",
+        "footer_note_ko": "비공식 한국어 전사 번역본",
         "footer_note_en": "Unofficial Korean transcript & translation",
     }
     media_obj = {

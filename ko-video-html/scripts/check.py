@@ -165,12 +165,17 @@ def main() -> None:
     if empty_en:
         errors.append(f"{empty_en} empty .seg-en segment(s)")
 
-    # 9. Zero em-dashes in Korean text
+    # 9. Zero em-dashes and middle dots in Korean text and static UI chrome
     ko_spans = re.findall(r'<(?:p|span)\b[^>]*\blang="ko"[^>]*>(.*?)</(?:p|span)>', doc_body, flags=re.S)
     title_m = re.search(r"<title>(.*?)</title>", doc_no_script, flags=re.S)
-    ko_em_count = sum(s.count("—") for s in ko_spans) + (title_m.group(1).count("—") if title_m else 0)
+    brand_m = re.findall(r'<span[^>]*id="brand-(?:text|meta)"[^>]*>(.*?)</span>', doc_body, flags=re.S)
+    ko_texts = ko_spans + ([title_m.group(1)] if title_m else []) + brand_m
+    ko_em_count = sum(s.count("—") for s in ko_texts)
+    ko_mid_count = sum(s.count("·") + s.count("ㆍ") for s in ko_texts)
     if ko_em_count > 0:
         errors.append(f"found {ko_em_count} em-dash(es) (—) in Korean text")
+    if ko_mid_count > 0:
+        errors.append(f"found {ko_mid_count} middle dot(s) (·) in Korean text; replace with commas or natural Korean particles")
 
     # 10. Config & YouTube t=0s check + JS syntax check
     scripts = re.findall(r"<script\b[^>]*>(.*?)</script>", doc, flags=re.S)
@@ -211,7 +216,8 @@ def main() -> None:
 
     print(
         f"{path.name}  {size_kb:.1f} KB  media={cfg.get('mediaType', '?')}  "
-        f"embedded_imgs={b64_count}  chapters={len(chapters)}  segments={len(seg_ko_list)}  ko_em_dash={ko_em_count}"
+        f"embedded_imgs={b64_count}  chapters={len(chapters)}  segments={len(seg_ko_list)}  "
+        f"ko_em_dash={ko_em_count}  ko_mid_dot={ko_mid_count}"
     )
     for w in warnings:
         print(f"  warn  {w}")
